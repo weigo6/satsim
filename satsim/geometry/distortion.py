@@ -219,15 +219,11 @@ class DetectorDistortion:
         return detector_to_oversampled(r, osf) + padding, detector_to_oversampled(c, osf) + padding
 
     def transform(self, osf, padding=0, celestial=False):
-        import tensorflow as tf
+        from satsim.util.system import host, tensor
 
         def callback(rows, cols):
-            r, c = tf.numpy_function(
-                lambda r, c: self.map_oversampled(r, c, osf, padding, celestial), [rows, cols], [tf.float64, tf.float64]
-            )
-            r.set_shape(rows.shape)
-            c.set_shape(cols.shape)
-            return tf.cast(r, rows.dtype), tf.cast(c, cols.dtype)
+            r, c = self.map_oversampled(host(rows), host(cols), osf, padding, celestial)
+            return tensor(r, rows.dtype, device=rows.device), tensor(c, cols.dtype, device=cols.device)
 
         return callback
 

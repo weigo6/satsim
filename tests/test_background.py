@@ -30,7 +30,6 @@ from satsim.background import (
 from satsim import time as satsim_time
 from satsim.geometry.astrometric import create_topocentric, get_los_azel
 from satsim.satsim import image_generator
-from satsim.util import configure_eager
 
 
 def _background_ssp():
@@ -72,7 +71,6 @@ def _pixel_area(ssp):
 
 
 def _run_one_frame(ssp):
-    configure_eager()
     return list(image_generator(ssp, output_dir='./.images', with_meta=True, num_sets=1))[0]
 
 
@@ -484,7 +482,7 @@ def test_runtime_skyglow_background_ground_truth_components_sum_to_final_backgro
     ssp['background']['skyglow'] = 21.5
 
     frame = _run_one_frame(ssp)
-    bg = frame[6].numpy()
+    bg = frame[6].numpy(force=True)
     ground_truth = frame[11]
 
     natural = surface_brightness_to_pe(
@@ -546,7 +544,7 @@ def test_runtime_legacy_background_without_skyglow_preserves_scalar_output():
     ssp = _background_ssp()
 
     frame = _run_one_frame(ssp)
-    bg = frame[6].numpy()
+    bg = frame[6].numpy(force=True)
     ground_truth = frame[11]
 
     natural = surface_brightness_to_pe(
@@ -586,7 +584,7 @@ def test_runtime_cloud_attenuates_skyglow_components_and_adds_cloud_brightness()
         + ground_truth['cloud_brightness_pe']
     )
 
-    np.testing.assert_allclose(ground_truth['background_pe'], frame[6].numpy())
+    np.testing.assert_allclose(ground_truth['background_pe'], frame[6].numpy(force=True))
     np.testing.assert_allclose(component_sum, ground_truth['background_pe'], rtol=1e-6)
     assert ground_truth['background_natural_pe'].shape == (24, 24)
     assert ground_truth['background_skyglow_pe'].shape == (24, 24)

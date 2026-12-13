@@ -16,80 +16,71 @@
 
 import pytest
 import numpy as np
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 from satsim.tfa.image import utils as img_utils
 
 
 def test_to_4D_image_with_unknown_shape():
-    fn = tf.function(img_utils.to_4D_image).get_concrete_function(
-        tf.TensorSpec(shape=None, dtype=tf.float32)
-    )
+    fn = img_utils.to_4D_image
     for shape in (2, 4), (2, 4, 1), (1, 2, 4, 1):
-        exp = tf.ones(shape=(1, 2, 4, 1))
-        res = fn(tf.ones(shape=shape))
-        np.testing.assert_equal(exp.numpy(), res.numpy())
+        exp = torch.ones(size=(1, 2, 4, 1))
+        res = fn(torch.ones(size=shape))
+        np.testing.assert_equal(exp.numpy(force=True), res.numpy(force=True))
 
 
 def test_to_4D_image_with_invalid_shape():
-    errors = (ValueError, tf.errors.InvalidArgumentError)
+    errors = (ValueError, ValueError)
     with pytest.raises(errors, match="`image` must be 2/3/4D tensor"):
-        img_utils.to_4D_image(tf.ones(shape=(1,)))
+        img_utils.to_4D_image(torch.ones(size=(1,)))
 
     with pytest.raises(errors, match="`image` must be 2/3/4D tensor"):
-        img_utils.to_4D_image(tf.ones(shape=(1, 2, 4, 3, 2)))
+        img_utils.to_4D_image(torch.ones(size=(1, 2, 4, 3, 2)))
 
 
 def test_from_4D_image():
     for shape in (2, 4), (2, 4, 1), (1, 2, 4, 1):
-        exp = tf.ones(shape=shape)
-        res = img_utils.from_4D_image(tf.ones(shape=(1, 2, 4, 1)), len(shape))
+        exp = torch.ones(size=shape)
+        res = img_utils.from_4D_image(torch.ones(size=(1, 2, 4, 1)), len(shape))
         # static shape:
-        assert exp.get_shape() == res.get_shape()
-        np.testing.assert_equal(exp.numpy(), res.numpy())
+        assert exp.shape == res.shape
+        np.testing.assert_equal(exp.numpy(force=True), res.numpy(force=True))
 
 
 def test_to_4D_image():
     for shape in (2, 4), (2, 4, 1), (1, 2, 4, 1):
-        exp = tf.ones(shape=(1, 2, 4, 1))
-        res = img_utils.to_4D_image(tf.ones(shape=shape))
+        exp = torch.ones(size=(1, 2, 4, 1))
+        res = img_utils.to_4D_image(torch.ones(size=shape))
         # static shape:
-        assert exp.get_shape() == res.get_shape()
-        np.testing.assert_equal(exp.numpy(), res.numpy())
+        assert exp.shape == res.shape
+        np.testing.assert_equal(exp.numpy(force=True), res.numpy(force=True))
 
 
 def test_from_4D_image_with_invalid_data():
-    with np.testing.assert_raises((ValueError, tf.errors.InvalidArgumentError)):
-        img_utils.from_4D_image(tf.ones(shape=(2, 2, 4, 1)), 2)
+    with np.testing.assert_raises((ValueError, ValueError)):
+        img_utils.from_4D_image(torch.ones(size=(2, 2, 4, 1)), 2)
 
-    with np.testing.assert_raises((ValueError, tf.errors.InvalidArgumentError)):
-        img_utils.from_4D_image(tf.ones(shape=(2, 2, 4, 1)), tf.constant(2))
+    with np.testing.assert_raises((ValueError, ValueError)):
+        img_utils.from_4D_image(torch.ones(size=(2, 2, 4, 1)), tensor(2))
 
 
 def test_from_4D_image_with_unknown_shape():
     for shape in (2, 4), (2, 4, 1), (1, 2, 4, 1):
-        exp = tf.ones(shape=shape)
-        fn = tf.function(img_utils.from_4D_image).get_concrete_function(
-            tf.TensorSpec(shape=None, dtype=tf.float32), tf.size(shape)
-        )
-        res = fn(tf.ones(shape=(1, 2, 4, 1)), tf.size(shape))
-        np.testing.assert_equal(exp.numpy(), res.numpy())
+        exp = torch.ones(size=shape)
+        fn = img_utils.from_4D_image
+        res = fn(torch.ones(size=(1, 2, 4, 1)), len(shape))
+        np.testing.assert_equal(exp.numpy(force=True), res.numpy(force=True))
 
 
 @pytest.mark.parametrize("rank", [2])
 def test_from_4d_image_with_invalid_shape(rank):
-    errors = (ValueError, tf.errors.InvalidArgumentError)
+    errors = (ValueError, ValueError)
     with pytest.raises(errors, match="`image` must be 4D tensor"):
-        img_utils.from_4D_image(tf.ones(shape=(2, 4)), rank)
-
-    with pytest.raises(errors, match="`image` must be 4D tensor"):
-        img_utils.from_4D_image(tf.ones(shape=(2, 4, 1)), rank)
+        img_utils.from_4D_image(torch.ones(size=(2, 4)), rank)
 
     with pytest.raises(errors, match="`image` must be 4D tensor"):
-        img_utils.from_4D_image(tf.ones(shape=(1, 2, 4, 1, 1)), rank)
+        img_utils.from_4D_image(torch.ones(size=(2, 4, 1)), rank)
 
-
-def test_keras_tensor_import():
-    from satsim.tfa.utils import types
-
-    assert hasattr(types.keras_tensor, "KerasTensor")
+    with pytest.raises(errors, match="`image` must be 4D tensor"):
+        img_utils.from_4D_image(torch.ones(size=(1, 2, 4, 1, 1)), rank)

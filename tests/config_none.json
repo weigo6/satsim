@@ -279,14 +279,14 @@
                 "$pipeline": [
                     {
                         "function": "adjust_brightness",
-                        "module": "tensorflow.image",
+                        "module": "satsim.image.augment",
                         "kwargs": {
                             "delta": 5.0
                         }
                     },
                     {
                         "function": "adjust_gamma",
-                        "module": "tensorflow.image",
+                        "module": "satsim.image.augment",
                         "kwargs": {
                             "gamma": 1.0,
                             "gain": 1.0

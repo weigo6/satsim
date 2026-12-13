@@ -1,7 +1,8 @@
 import copy
 
 import numpy as np
-import tensorflow as tf
+import torch
+from torch.utils.data import IterableDataset
 
 from satsim import image_generator
 from satsim.config import transform, get_spatial_osf
@@ -9,71 +10,50 @@ from satsim.io.satnet import set_frame_annotation, init_annotation
 from satsim.math import signal_to_noise_ratio
 
 
+class _AugmentedSatNet(IterableDataset):
+    """Lazy augmentation of SatNet (HWC image, padded boxes, names) records."""
+
+    def __init__(self, dataset, params, prob, rn, min_snr, box_pad):
+        self.dataset = dataset
+        self.params = params
+        self.prob = prob
+        self.rn = rn
+        self.min_snr = min_snr
+        self.box_pad = box_pad
+
+    def __iter__(self):
+        worker = torch.utils.data.get_worker_info()
+        for i, sample in enumerate(self.dataset):
+            if worker and not isinstance(self.dataset, IterableDataset) and i % worker.num_workers != worker.id:
+                continue
+            if np.random.uniform() >= self.prob:
+                yield sample
+                continue
+            image, boxes, filename, annotation = sample
+            image = torch.as_tensor(image)
+            boxes = torch.as_tensor(boxes, device=image.device).clone()
+            config = transform(copy.deepcopy(self.params), '.')
+            config.setdefault('augment', {}).setdefault('image', {})['post'] = image.squeeze(-1)
+            frame = next(image_generator(config, with_meta=True, device=image.device))
+            fpa = config['fpa']
+            h, w = fpa['height'], fpa['width']
+            osf = get_spatial_osf(config)
+            anno = init_annotation('.', 0, h, w, fpa['y_fov'], fpa['x_fov'])
+            snr = signal_to_noise_ratio(frame[5], image.squeeze(-1) * fpa['a2d']['gain'], self.rn)
+            set_frame_annotation(anno, ['null'], h*osf, w*osf, frame[3], snr=snr, star_os_pix=frame[12])
+            free = iter(torch.where(boxes[:, 4] == 0)[0])
+            for obj in anno['data']['objects']:
+                if max(obj['snr'], default=0) <= self.min_snr:
+                    continue
+                index = next(free, None)
+                if index is None:
+                    break
+                py, px = self.box_pad / h, self.box_pad / w
+                boxes[index] = boxes.new_tensor([obj['y_start']-py, obj['x_start']-px,
+                                                 obj['y_end']+py, obj['x_end']+px, 1])
+            yield frame[0].reshape_as(image), boxes, filename, annotation
+
+
 def augment_satnet_with_satsim(dataset, augment_satsim_params, prob=0.5, rn=0, min_snr=2.0, box_pad=10):
-    """Augments a SatNet Dataset with SatSim images. The SatSim image is added onto the
-    example image. New synthetic targets are appended to the bounding box annotation list.
-
-    Args:
-        dataset: `tf.Dataset`, Dataset object that returns SatNet types:
-            image: tf.float32,
-            bounding box annotations: tf.float32,
-            filename: tf.string,
-            annotation filename : tf.string
-        augment_satsim_params: `dict`, SatSim simulation parameters
-        prob: `float`, probability of augmenting the example image. default=0.5
-        rn: `float`, estimated read noise of sensor in photoelectrons used to estimate SNR. default=0
-        min_snr: `float`, minimum SNR to include synthetic targets in annotation list. default=2.0
-        box_pad: `int`, number of pixels to pad synthetic targets on each side. default=10
-
-    Returns:
-        A `tf.Dataset`, the mapped Dataset with SatSim augmentation
-    """
-
-    def _augment_satnet_with_satsim(image, bboxs, filename=None, annotational_filename=None, prob=prob, rn=rn, min_snr=min_snr, box_pad=box_pad, ssp=augment_satsim_params):
-
-        if np.random.uniform() > prob:
-            return image, bboxs, filename, annotational_filename
-
-        s_osf = get_spatial_osf(ssp)
-        a2d_gain = ssp['fpa']['a2d']['gain']
-        h = ssp['fpa']['height']
-        w = ssp['fpa']['width']
-        y_fov = ssp['fpa']['y_fov']
-        x_fov = ssp['fpa']['x_fov']
-        box_pad = box_pad / w
-
-        sspc = transform(copy.deepcopy(ssp), '.')
-        sspc['augment']['image']['post'] = tf.squeeze(image)
-
-        ig = image_generator(sspc, with_meta=True)
-        fpa_digital, frame_num, astrometrics, obs_os_pix, fpa_conv_star, fpa_conv_targ, bg_tf, dc_tf, rn_tf, num_shot_noise_samples, obs_cache, ground_truth, star_os_pix, segmentation = ig.__next__()
-
-        anno = init_annotation('.', 0, h, w, y_fov, x_fov)
-        snr = signal_to_noise_ratio(fpa_conv_targ, tf.squeeze(image) * a2d_gain, rn)
-        set_frame_annotation(anno, ['null'], h * s_osf, w * s_osf, obs_os_pix, snr=snr, star_os_pix=star_os_pix)
-
-        unbboxs = tf.unstack(bboxs)
-        for ii in range(len(unbboxs)):
-            if unbboxs[ii][4] == 0:
-                break
-
-        for ob in anno['data']['objects']:
-            if(max(ob['snr']) > min_snr):
-                unbboxs[ii] = [ob['y_start'] - box_pad, ob['x_start'] - box_pad, ob['y_end'] + box_pad, ob['x_end'] + box_pad, 1]
-                ii += 1
-
-        return tf.expand_dims(fpa_digital, -1), tf.stack(unbboxs), filename, annotational_filename
-
-    def _wrapper_pyfunc(image, bboxs, filename, annotational_filename):
-
-        a, b, c, d = tf.py_function(func=_augment_satnet_with_satsim, inp=[image, bboxs, filename, annotational_filename], Tout=[tf.float32, tf.float32, tf.string, tf.string])
-
-        # important to set shape to know output dimensions for tensorflow dataset API
-        a.set_shape(image.shape)
-        b.set_shape(bboxs.shape)
-        c.set_shape(filename.shape)
-        d.set_shape(annotational_filename.shape)
-
-        return a, b, c, d
-
-    return dataset.map(_wrapper_pyfunc, num_parallel_calls=1)
+    """Return an IterableDataset. Rendering follows the input image device."""
+    return _AugmentedSatNet(dataset, augment_satsim_params, prob, rn, min_snr, box_pad)

@@ -1,92 +1,54 @@
-from __future__ import division, print_function, absolute_import
-
+"""Device selection and tensor boundaries for the PyTorch renderer."""
 import re
-import tensorflow as tf
-import logging
-
-logger = logging.getLogger(__name__)
-IS_CPU = len(tf.config.list_physical_devices('GPU')) == 0
+from numbers import Integral
+import numpy as np
+import torch
 
 
 def get_semantic_version(module):
-    """Gets the sematic version from a module as an array of integers. Non digit characters
-    will be removed.
-
-    Example::
-
-        import tensorflow as tf
-
-        ver = get_semantic_version(tf)
-
-        # example ver == [2,0,0]
-
-    Args:
-        module: `object`, a module which has __version__ as a string in semantic format
-    """
-    return [int(re.sub(r'\D.*$','',v)) for v in module.__version__.split('.')]
+    return [int(re.sub(r'\D.*$', '', v)) for v in module.__version__.split('.')]
 
 
-def configure_eager(allow_growth=True):
-    """Configure TensorFlow in eager mode.
-
-    Args:
-        allow_growth: `bool`, enables memory growth
-    """
-    tf.compat.v1.enable_eager_execution()
-    physical_devices = tf.config.experimental.list_physical_devices('GPU')
-
-    for gpu in physical_devices:
-        tf.config.experimental.set_memory_growth(gpu, allow_growth)
+def resolve_device(device=None):
+    if device is None or str(device) == 'auto':
+        return torch.device('cpu' if is_running_on_cpu() else 'cuda')
+    if isinstance(device, Integral) or str(device).isdigit():
+        device = 'cuda:' + str(device)
+    device = torch.device(str(device))
+    if device.type == 'cuda' and (
+        not torch.cuda.is_available() or (device.index or 0) >= torch.cuda.device_count()
+    ):
+        raise RuntimeError(f'CUDA device {device} unavailable. Install a CUDA build of PyTorch or select cpu.')
+    return device
 
 
 def configure_single_gpu(gpu_id, memory=None):
-    """Configure a single GPU to be visible and limit its maximum memory allocation.
-
-    Args:
-        gpu_id: `int`, system GPU id. On single GPU systems, this should be set to 0.
-        memory: `int`, maximum memory allocation in megabytes. Default is `None` for no limit.
-
-    Returns:
-        gpus: `string`, a list of size 1 with the visible gpu name
-    """
-    return configure_multi_gpu([gpu_id], memory)
+    device = resolve_device(gpu_id)
+    if device.type == 'cuda' and memory is not None:
+        total = torch.cuda.get_device_properties(device).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.0, float(memory) * 2**20 / total), device)
+    return [str(device)]
 
 
 def configure_multi_gpu(gpu_ids, memory=None):
-    """Configure multiple GPUs to be visible and limit their maximum memory allocation.
-
-    Args:
-        gpu_ids: `array`, int array of system GPU ids. On single GPU systems, this should be set to [0].
-        memory: `int`, maximum memory allocation in megabytes. Default is `None` for no limit.
-
-    Returns:
-        gpus: `string`, a list of logical gpu names
-    """
-    gpus = tf.config.experimental.list_physical_devices('GPU')
-
-    logger.debug('Visible gpus: {}'.format(gpus))
-
-    if len(gpus) == 0:
-        return gpus
-
-    tf.config.experimental.set_visible_devices([gpus[i] for i in gpu_ids], 'GPU')
-
-    logger.debug('Configuring GPU device {} with {} MB'.format(gpu_ids, memory))
-
-    if memory is not None:
-        for gpu_id in gpu_ids:
-            tf.config.experimental.set_virtual_device_configuration(
-                gpus[gpu_id],
-                [tf.config.experimental.VirtualDeviceConfiguration(memory_limit=memory)]
-            )
-
-    gpus = tf.config.experimental.list_logical_devices('GPU')
-
-    logger.debug('Logical gpus: {}'.format(gpus))
-
-    return gpus
+    return [configure_single_gpu(i, memory)[0] for i in gpu_ids]
 
 
-def is_tensorflow_running_on_cpu():
-    """Returns True if TensorFlow is running on the CPU. """
-    return IS_CPU
+def is_running_on_cpu():
+    # On Windows the driver may report CUDA even when all cards are hidden.
+    return not torch.cuda.is_available() or torch.cuda.device_count() == 0
+
+
+def tensor(value, dtype=None, *, device=None):
+    """Accept FITS byte order, reversed NumPy views and lists of device tensors."""
+    if isinstance(value, np.ndarray):
+        if not value.dtype.isnative or min(value.strides, default=0) < 0 or not value.flags.writeable:
+            value = value.astype(value.dtype.newbyteorder('='), order='C', copy=True)
+    if isinstance(value, (tuple, list)) and any(isinstance(v, (torch.Tensor, list, tuple)) for v in value):
+        return torch.stack([tensor(v, dtype, device=device) for v in value])
+    return torch.as_tensor(value, dtype=dtype, device=device)
+
+
+def host(value):
+    """Transfer to NumPy only at a CPU boundary."""
+    return value.detach().cpu().numpy() if torch.is_tensor(value) else np.asarray(value)

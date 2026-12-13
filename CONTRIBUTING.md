@@ -5,51 +5,8 @@
 
 ## Getting Started for Developers
 
-Here's how to set up `satsim` for local development.
-
-1. Clone the `satsim` repo on GitHub:
-
-   ```
-   $ git clone https://github.com/ssc-ai/satsim.git
-   ```
-
-2. Set up your local environment. Here are the install instructions for the
-   following environments:
-
-   virtualenvwrapper:
-
-   ```
-   $ mkvirtualenv satsim
-   $ cd satsim/
-   $ python -m pip install -U -r requirements_dev.txt
-   $ python setup.py develop
-   ```
-
-   conda:
-
-   ```
-   $ conda create -n satsim
-   $ conda activate satsim
-   $ conda install tensorflow-gpu
-   $ cd satsim/
-   $ make develop
-   ```
-
-   docker:
-
-   ```
-   $ cd satsim/
-   $ docker run -it -v $(pwd):/workspace/satsim algorithmhub/ahws-ipython3 bash
-   $ cd /workspace/satsim
-   $ make develop
-   ```
-
-   bare metal:
-
-   ```
-   $ cd satsim/
-   $ make develop
-   ```
+1. Start from a checkout of this PyTorch port.
+2. Follow [installation](docs/installation.md) and install the test extra.
 
 3. Create a branch for local development:
 
@@ -62,7 +19,7 @@ Here's how to set up `satsim` for local development.
 
    ```
    $ flake8 satsim tests
-   $ python setup.py test -or- py.test -or- make test
+   $ python -m pytest tests
    $ tox
    ```
 
@@ -83,7 +40,7 @@ Before you submit a merge request, check that it meets these guidelines:
 1. The merge request should include tests.
 2. If the merge request adds functionality, the docs should be updated. Put
    your new functionality into a function with a docstring.
-3. The merge request should work for Python 3.5 and 3.6.
+3. The merge request should work for Python 3.10 through 3.12.
 
 ## Tips
 
@@ -95,16 +52,16 @@ make coverage BROWSER=true
 
 `make cpucoverage BROWSER=true` hides GPUs from the test process. Both targets
 use the coverage module installed for `python3`. GPU-only tests skip on CPU;
-renderer tolerances can also depend on the TensorFlow version and device.
+renderer tolerances can also depend on the PyTorch version and device.
 
 The `test`, `testp`, `coverage`, and `cpucoverage` Make targets default the
-OpenBLAS, OpenMP, Numba, and TensorFlow thread pools to one worker each to avoid
+OpenBLAS, OpenMP, Numba, and PyTorch thread pools to one worker each to avoid
 oversubscribing the host. Existing environment values are respected; overrides
 can also be passed to make, for example
-`make coverage TF_NUM_INTRAOP_THREADS=4 BROWSER=true`. These defaults apply only
+`make coverage OMP_NUM_THREADS=4 BROWSER=true`. These defaults apply only
 to the test and coverage Make targets.
 
-If TensorFlow aborts with a native error, disable pytest's output capture so
+If PyTorch aborts with a native error, disable pytest's output capture so
 the diagnostic preceding the Python stack trace is retained:
 
 ```bash
@@ -112,7 +69,7 @@ set -o pipefail
 PYTEST_ADDOPTS="-s -vv" make coverage BROWSER=true 2>&1 | tee coverage-native.log
 ```
 
-Keep the native diagnostic and TensorFlow/CUDA versions with the failure report.
+Keep the native diagnostic and PyTorch/CUDA versions with the failure report.
 The Python stack trace alone identifies the active operation, but may not
 explain why the native runtime aborted.
 

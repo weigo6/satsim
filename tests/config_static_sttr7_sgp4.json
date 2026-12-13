@@ -63,7 +63,7 @@
         },
         "stars": {
             "mode": "sstr7",
-            "path": "/workspace/share/sstrc7",
+            "path": "share/sstrc7",
             "motion": { "mode": "none" }
         },
         "obs": {

@@ -3,6 +3,10 @@ include CONTRIBUTING.md
 include HISTORY.md
 include LICENSE
 include README.md
+include README.zh-CN.md
+include WINDOWS_PYTORCH.md
+include examples/windows-sstr7.json
+include benchmarks/torch_catalog.py
 
 recursive-include tests *
 recursive-exclude * __pycache__

@@ -3,7 +3,6 @@ from __future__ import division, print_function, absolute_import
 import threading
 from queue import Queue
 import itertools
-import traceback
 import logging
 
 logger = logging.getLogger(__name__)
@@ -40,13 +39,17 @@ class MultithreadedTaskQueue():
     def waitUntilEmpty(self):
         """Blocks until all threads are done."""
         for tq in self.task_queues:
-            tq.waitUntilEmpty()
+            tq.queue.join()
+        for tq in self.task_queues:
+            if tq.error is not None:
+                raise RuntimeError("SatSim output task failed") from tq.error
 
 
 class ThreadedTaskQueue():
     """Class to run functions as threads in a queue."""
 
     def __init__(self):
+        self.error = None
         self.tags = {}
         self.is_busy = False
         self.queue = Queue()
@@ -90,6 +93,8 @@ class ThreadedTaskQueue():
     def waitUntilEmpty(self):
         """Blocks until last task is finished."""
         self.queue.join()
+        if self.error is not None:
+            raise RuntimeError("SatSim output task failed") from self.error
 
     def _run(self):
         """Thread runner. This should not be called directly by user."""
@@ -103,12 +108,13 @@ class ThreadedTaskQueue():
             self.is_busy = True
             try:
                 next_task['f'](**next_task['kwargs'])
+            except Exception as ex:
+                self.error = ex
+                logger.exception("Output task failed")
+            finally:
                 next_tag = next_task['tag']
                 if next_tag is not None:
-                    self.tags[next_tag] = self.tags[next_tag] - 1
-            except Exception as ex:
-                logger.error('Exception in thread. {}'.format(ex))
-                traceback.print_exc()
+                    self.tags[next_tag] -= 1
 
             self.is_busy = False
             self.queue.task_done()

@@ -3,7 +3,8 @@ from __future__ import division, print_function, absolute_import
 import math
 
 import numpy as np
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 from satsim.geometry.sprite import load_sprite_from_file
 from satsim.math import fftconv2p
@@ -11,7 +12,7 @@ from satsim.image.fpa import add_counts
 import satsim.tfa as tfa
 
 
-def scatter_shift_random(image, t, loc, scale, length, spacial_osf=1, normalize=True, mode='fft', interpolation='nearest', dtype=tf.float32):
+def scatter_shift_random(image, t, loc, scale, length, spacial_osf=1, normalize=True, mode='fft', interpolation='nearest', dtype=torch.float32):
     """ Shifts the images specified in random directions. If length is
     greater than 1, each shift is combined into a single image by summing.
 
@@ -30,7 +31,7 @@ def scatter_shift_random(image, t, loc, scale, length, spacial_osf=1, normalize=
         An `array`, a two dimensional image.
     """
     if length <= 0:
-        return tf.cast(image, dtype=dtype)
+        return tensor(image, dtype=dtype)
 
     mag = np.random.normal(loc, scale, size=length)
     angle = np.random.uniform(0, 360, size=length)
@@ -38,7 +39,7 @@ def scatter_shift_random(image, t, loc, scale, length, spacial_osf=1, normalize=
     return scatter_shift_polar(image, t, mag, angle, 1.0, spacial_osf=spacial_osf, normalize=normalize, mode=mode, interpolation=interpolation, dtype=dtype)
 
 
-def scatter_shift_polar(image, t, mag, angle, weights, spacial_osf=1, normalize=True, mode='fft', interpolation='nearest', dtype=tf.float32):
+def scatter_shift_polar(image, t, mag, angle, weights, spacial_osf=1, normalize=True, mode='fft', interpolation='nearest', dtype=torch.float32):
     """ Shifts the images specified by polar coordinates. If multiple shifts are
     specified, each shift is combined into a single image by summing.
 
@@ -57,18 +58,18 @@ def scatter_shift_polar(image, t, mag, angle, weights, spacial_osf=1, normalize=
     Returns:
         An `array`, a two dimensional image.
     """
-    image = tf.cast(image, dtype=dtype)
-    mag = tf.convert_to_tensor(mag, dtype=dtype)
-    angle = tf.convert_to_tensor(angle, dtype=dtype)
+    image = tensor(image, dtype=dtype)
+    mag = tensor(mag, dtype=dtype)
+    angle = tensor(angle, dtype=dtype)
 
     angle = angle * math.pi / 180.0
-    x = mag * tf.math.sin(angle)
-    y = mag * tf.math.cos(angle)
+    x = mag * torch.sin(angle)
+    y = mag * torch.cos(angle)
 
     return scatter_shift(image, t, y, x, weights, spacial_osf, normalize, mode=mode, interpolation=interpolation, dtype=dtype)
 
 
-def scatter_shift(image, t, y, x, weights, spacial_osf=1, normalize=True, mode='fft', interpolation='nearest', dtype=tf.float32):
+def scatter_shift(image, t, y, x, weights, spacial_osf=1, normalize=True, mode='fft', interpolation='nearest', dtype=torch.float32):
     """ Shifts the images specified by cartesian coordinates. If multiple shifts
     are specified, each shift is combined into a single image by summing
 
@@ -87,37 +88,27 @@ def scatter_shift(image, t, y, x, weights, spacial_osf=1, normalize=True, mode='
     Returns:
         An `array`, a two dimensional image.
     """
-    orig_image = tf.convert_to_tensor(image, dtype=dtype)
-    image = tf.zeros_like(image, dtype=dtype)
-    y = tf.convert_to_tensor(y * spacial_osf, dtype=dtype)
-    x = tf.convert_to_tensor(x * spacial_osf, dtype=dtype)
-    weights = tf.broadcast_to(tf.convert_to_tensor(weights, dtype=dtype), y.shape)
+    orig_image = tensor(image, dtype=dtype)
+    image = torch.zeros_like(orig_image)
+    y = tensor(y, dtype=dtype) * spacial_osf
+    x = tensor(x, dtype=dtype) * spacial_osf
+    weights = torch.broadcast_to(tensor(weights, dtype=dtype), y.shape)
 
-    i = tf.constant(0)
-
-    def c(i, img, oimg, y, x, w):
-        return tf.less(i, len(y))
-
-    def b(i, img, oimg, y, x, w):
-        return [i + 1, img + tfa.image.translate(oimg, [x[i], y[i]], interpolation) * w[i], oimg, y, x, w]
-
-    def b_roll(i, img, oimg, y, x, w):
-        return [i + 1, img + tf.roll(oimg, [y[i], x[i]], axis=[0, 1]) * w[i], oimg, y, x, w]
-
-    if mode == 'roll':
-        y = tf.cast(y, tf.int32)
-        x = tf.cast(x, tf.int32)
-        i, image, _, _, _, _ = tf.while_loop(c, b_roll, (i, image, orig_image, y, x, weights))
-    elif mode == 'fft':
-        rr = tf.cast(y + image.shape[0] / 2, tf.int32)
-        cc = tf.cast(x + image.shape[1] / 2, tf.int32)
-        delta = add_counts(tf.zeros_like(image, tf.float32), rr - 1, cc - 1, weights)
+    if mode == 'fft':
+        rr = tensor(y + image.shape[0] / 2, torch.int32)
+        cc = tensor(x + image.shape[1] / 2, torch.int32)
+        delta = add_counts(torch.zeros_like(image, dtype=torch.float32), rr - 1, cc - 1, weights)
         image = fftconv2p(delta, orig_image, pad=1)
     else:
-        i, image, _, _, _, _ = tf.while_loop(c, b, (i, image, orig_image, y, x, weights))
+        for dx, dy, weight in zip(x, y, weights):
+            if mode == 'roll':
+                shifted = torch.roll(orig_image, (int(dy), int(dx)), (0, 1))
+            else:
+                shifted = tfa.image.translate(orig_image, [dx, dy], interpolation)
+            image = image + shifted * weight
 
     if normalize:
-        image = image * tf.math.reduce_sum(orig_image) / tf.math.reduce_sum(image)
+        image = image * torch.sum(orig_image) / torch.sum(image)
 
     return image
 
@@ -136,24 +127,15 @@ def crop_and_resize(image, t, y_start, x_start, y_box_size, x_box_size):
     Returns:
         An `array`, a two dimensional image.
     """
-    c = tf.shape(image)
-
-    h = c[0]
-    w = c[1]
-    y1 = y_start
-    x1 = x_start
-    y2 = y1 + y_box_size
-    x2 = x1 + x_box_size
-
-    if y2 > 1.0:
-        y2 = 1.0
-
-    if x2 > 1.0:
-        x2 = 1.0
-
-    return tf.squeeze(
-        tf.image.crop_and_resize(
-            tf.reshape(image, [1, h, w, 1]), [[y1, x1, y2, x2]], [0], [h, w], method='bilinear'))
+    image = tensor(image, torch.float32)
+    if y_start == x_start == 0 and y_box_size >= 1 and x_box_size >= 1:
+        return image
+    h, w = image.shape
+    rows = torch.linspace(y_start, min(1., y_start+y_box_size), h, device=image.device)
+    cols = torch.linspace(x_start, min(1., x_start+x_box_size), w, device=image.device)
+    y, x = torch.meshgrid(rows, cols, indexing='ij')
+    grid = torch.stack((x, y), -1) * 2 - 1
+    return torch.nn.functional.grid_sample(image[None, None], grid[None], align_corners=True)[0, 0]
 
 
 def flip(image, t, up_down=False, left_right=False):
@@ -168,22 +150,8 @@ def flip(image, t, up_down=False, left_right=False):
     Returns:
         An `array`, a two dimensional image.
     """
-    if not up_down and not left_right:
-        return image
-
-    c = tf.shape(image)
-
-    h = c[0]
-    w = c[1]
-    image = tf.reshape(image, [1, h, w, 1])
-
-    if up_down:
-        image = tf.image.flip_up_down(image)
-
-    if left_right:
-        image = tf.image.flip_left_right(image)
-
-    return tf.squeeze(image)
+    dims = [d for d, flip in enumerate((up_down, left_right)) if flip]
+    return tensor(image).flip(dims)
 
 
 def null(image, t):
@@ -199,7 +167,7 @@ def null(image, t):
     return image
 
 
-def resize(image, t, height, width, spacial_osf=1, normalize=True, dtype=tf.float32):
+def resize(image, t, height, width, spacial_osf=1, normalize=True, dtype=torch.float32):
     """ Resize the image.
 
     Args:
@@ -212,13 +180,12 @@ def resize(image, t, height, width, spacial_osf=1, normalize=True, dtype=tf.floa
     Returns:
         An `array`, same as input `image`.
     """
-    orig_image = tf.cast(image, dtype=dtype)
-    image = image[tf.newaxis, ..., tf.newaxis]
-    image = tf.image.resize(image, [height * spacial_osf, width * spacial_osf])
-
-    image = tf.squeeze(image)
+    orig_image = tensor(image, dtype=dtype)
+    image = torch.nn.functional.interpolate(
+        orig_image[None, None], size=(height * spacial_osf, width * spacial_osf),
+        mode='bilinear', align_corners=False)[0, 0]
     if normalize:
-        image = image * tf.math.reduce_sum(orig_image) / tf.math.reduce_sum(image)
+        image = image * torch.sum(orig_image) / torch.sum(image)
 
     return image
 
@@ -235,13 +202,13 @@ def rotate(image, t, angle=0, rate=0):
     Returns:
         An `array`, same as input `image`.
     """
-    image = image[tf.newaxis, ..., tf.newaxis]
+    image = image[None, ..., None]
     image = tfa.image.rotate(image, (angle + rate * t) * math.pi / 180.0)
 
-    return tf.squeeze(image)
+    return torch.squeeze(image)
 
 
-def load_from_file(image, t, filename, normalize=True, dtype=tf.float32):
+def load_from_file(image, t, filename, normalize=True, dtype=torch.float32):
     """ Load an image from file. Wraps `load_sprite_from_file` for
     the SatSim pipeline interface.
 
@@ -257,7 +224,7 @@ def load_from_file(image, t, filename, normalize=True, dtype=tf.float32):
     return load_sprite_from_file(filename, normalize, dtype)
 
 
-def pow(image, t, exponent=1, normalize=True, dtype=tf.float32):
+def pow(image, t, exponent=1, normalize=True, dtype=torch.float32):
     """ Returns the `image` raised to the power `exponent`.
 
     Args:
@@ -269,10 +236,17 @@ def pow(image, t, exponent=1, normalize=True, dtype=tf.float32):
     Returns:
         An `array`, an image.
     """
-    orig_image = tf.convert_to_tensor(image, dtype=dtype)
+    orig_image = tensor(image, dtype=dtype)
     image = orig_image ** exponent
 
     if normalize:
-        image = image * tf.math.reduce_sum(orig_image) / tf.math.reduce_sum(image)
+        image = image * torch.sum(orig_image) / torch.sum(image)
 
     return image
+
+def adjust_brightness(image, delta):
+    return tensor(image, torch.float32) + delta
+
+
+def adjust_gamma(image, gamma=1., gain=1.):
+    return gain * tensor(image, torch.float32).pow(gamma)

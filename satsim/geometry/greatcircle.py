@@ -1,5 +1,5 @@
 import numpy as np
-from pygc import great_circle
+from pyproj import Geod
 from skyfield.api import Star, Angle
 from skyfield.vectorlib import VectorFunction
 
@@ -35,37 +35,40 @@ class GreatCircle(VectorFunction):
         self.velocity = velocity
         self.t = t
         self.R = 57.29577951308232
+        self._geod = Geod(a=self.R, b=self.R)
         self.target = -500000
         self.observer = observer
+
+    def _coordinates(self, distance):
+        # Pass scalars as scalars. pyproj may otherwise coerce one-element
+        # NumPy arrays to float when probing its scalar fast path.
+        if np.size(distance) == 1:
+            lon, lat, _ = self._geod.fwd(self.az, self.el, self.heading, np.asarray(distance).item())
+            return np.atleast_1d(lon), np.atleast_1d(lat)
+        args = np.broadcast_arrays(self.az, self.el, self.heading, distance)
+        return self._geod.fwd(*args)[:2]
 
     def _observe_from_bcrs(self, observer):
         dt = (observer.t - self.t) * 86400
         d = dt * self.velocity
-        gc = great_circle(
-            distance=d,
-            azimuth=self.heading,
-            latitude=self.el,
-            longitude=self.az,
-            rmajor=self.R,
-            rminor=self.R,
-        )
+        lon, lat = self._coordinates(d)
         if self.observer is not None:
             if np.ndim(dt) == 0:
-                lon = float(np.asarray(gc["longitude"]).reshape(-1)[0])
-                lat = float(np.asarray(gc["latitude"]).reshape(-1)[0])
+                lon = float(np.asarray(lon).reshape(-1)[0])
+                lat = float(np.asarray(lat).reshape(-1)[0])
                 ra, dec, _, _, _, _ = get_los_azel(
                     self.observer, lon, lat, observer.t
                 )
             else:
-                ra = np.zeros_like(gc["longitude"], dtype=float)
-                dec = np.zeros_like(gc["latitude"], dtype=float)
-                for i, (lo, la) in enumerate(zip(gc["longitude"], gc["latitude"])):
+                ra = np.zeros_like(lon, dtype=float)
+                dec = np.zeros_like(lat, dtype=float)
+                for i, (lo, la) in enumerate(zip(lon, lat)):
                     r, d0, _, _, _, _ = get_los_azel(self.observer, lo, la, observer.t[i])
                     ra[i] = r
                     dec[i] = d0
         else:
-            ra = gc["longitude"]
-            dec = gc["latitude"]
+            ra = lon
+            dec = lat
 
         star = Star(ra=Angle(degrees=ra), dec=Angle(degrees=dec), parallax_mas=1e-16)
         vector, vel, t, _ = star._observe_from_bcrs(observer)
@@ -74,20 +77,10 @@ class GreatCircle(VectorFunction):
     def _at(self, t):
         dt = (t - self.t) * 86400
         d = dt * self.velocity
-        gc = great_circle(
-            distance=d,
-            azimuth=self.heading,
-            latitude=self.el,
-            longitude=self.az,
-            rmajor=self.R,
-            rminor=self.R,
-        )
+        lon, lat = self._coordinates(d)
 
-        lon = gc["longitude"]
-        lat = gc["latitude"]
 
         if np.ndim(dt) == 0:
-            # pygc returns one-element arrays even for scalar times.
             lon = float(np.asarray(lon).item())
             lat = float(np.asarray(lat).item())
 

@@ -1,4 +1,4 @@
-image: tensorflow/tensorflow:2.8.0-gpu
+image: pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime
 
 # Change pip's cache directory to be inside the project directory since we can
 # only cache local items.
@@ -20,8 +20,7 @@ before_script:
   - python3 -V # Print out python version for debugging
   - nvidia-smi # Print nvidia for debugging
   - python3 -m pip install -U -r requirements_dev.txt
-  - pip3 install imageio==2.15.0 --user # fix numpy version conflict
-  - python3 setup.py develop --user
+  - python3 -m pip install -e ".[test]"
   - source ~/.profile
   - pip3 freeze # Print modules for debugging
 

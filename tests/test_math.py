@@ -1,18 +1,15 @@
 """Tests for `satsim.math` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import numpy as np
 from scipy import datasets
 from scipy import signal
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 import pytest
 
 from satsim.math import fftconv2, fftconv2p, fftshift, signal_to_noise_ratio, aperture_signal_to_noise_ratio, conv2, mean_degrees, diff_degrees, interp_degrees
-from satsim.util import configure_eager
 from satsim.math.interpolate import lagrange
 
-configure_eager()
 
 
 def test_fftconv2_conv2():
@@ -24,13 +21,13 @@ def test_fftconv2_conv2():
     c = np.array([[  7, 16, 17],
                   [30, 62, 58]])
 
-    d = fftconv2(tf.convert_to_tensor(a), tf.convert_to_tensor(b)).numpy()
+    d = fftconv2(tensor(a), tensor(b)).numpy(force=True)
     np.testing.assert_array_almost_equal(c, d, decimal=4)
 
-    e = fftconv2p(tf.convert_to_tensor(a), tf.convert_to_tensor(b), dtype=tf.complex128).numpy()
+    e = fftconv2p(tensor(a), tensor(b), dtype=torch.complex128).numpy(force=True)
     np.testing.assert_array_almost_equal(c, e, decimal=4)
 
-    f = conv2(tf.convert_to_tensor(a), tf.convert_to_tensor(b)).numpy()
+    f = conv2(tensor(a), tensor(b)).numpy(force=True)
     np.testing.assert_array_almost_equal(c, f, decimal=4)
 
 
@@ -50,17 +47,12 @@ def test_fftconv2_big():
     # c2 = signal.convolve2d(a,b, mode='same')
     # np.testing.assert_array_almost_equal(c, c2, decimal=9)
 
-    d = fftconv2(tf.convert_to_tensor(a), tf.convert_to_tensor(b), dtype=tf.complex128).numpy()
+    d = fftconv2(tensor(a), tensor(b), dtype=torch.complex128).numpy(force=True)
     np.testing.assert_array_almost_equal(c, d, decimal=7)
 
-    e = fftconv2p(tf.convert_to_tensor(a), tf.convert_to_tensor(b), dtype=tf.float32).numpy()
+    e = fftconv2p(tensor(a), tensor(b), dtype=torch.float32).numpy(force=True)
     np.testing.assert_allclose(c, e, rtol=0.2, atol=5e-5)
 
-    curr_tf_ver = tf.__version__
-    tf.__version__ = '1.12.0'
-    f = fftconv2p(tf.convert_to_tensor(a), tf.convert_to_tensor(b), dtype=tf.float32).numpy()
-    np.testing.assert_allclose(c, f, rtol=0.001, atol=6.0)
-    tf.__version__ = curr_tf_ver
 
 
 def test_fft_exception():
@@ -72,21 +64,21 @@ def test_fft_exception():
 
 def test_fftshift():
 
-    x = tf.convert_to_tensor([0, 1, 2, 3, 4, -4, -3, -2, -1])
-    y = tf.convert_to_tensor([-4, -3, -2, -1, 0, 1, 2, 3, 4])
+    x = tensor([0, 1, 2, 3, 4, -4, -3, -2, -1])
+    y = tensor([-4, -3, -2, -1, 0, 1, 2, 3, 4])
 
-    np.testing.assert_array_equal(fftshift(x, dims=1).numpy(), np.fft.fftshift(x))
-    np.testing.assert_array_equal(fftshift(y, dims=1).numpy(), np.fft.fftshift(y))
+    np.testing.assert_array_equal(fftshift(x, dims=1).numpy(force=True), np.fft.fftshift(x))
+    np.testing.assert_array_equal(fftshift(y, dims=1).numpy(force=True), np.fft.fftshift(y))
 
 
 def test_snr():
 
-    x = tf.convert_to_tensor([0.0, 100.0, 40.0, 0.0, 0.0, 0.0, 0.0])
-    y = tf.convert_to_tensor([2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0])
+    x = tensor([0.0, 100.0, 40.0, 0.0, 0.0, 0.0, 0.0])
+    y = tensor([2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0])
 
     snr = signal_to_noise_ratio(x,y,2)
 
-    np.testing.assert_array_almost_equal(snr.numpy(), [0, 9.712858, 5.897678, 0, 0, 0, 0])
+    np.testing.assert_array_almost_equal(snr.numpy(force=True), [0, 9.712858, 5.897678, 0, 0, 0, 0])
 
 
 def test_aperture_snr_scalar_inputs():

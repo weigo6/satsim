@@ -12,7 +12,8 @@ from collections import OrderedDict
 import numbers
 
 import pydash
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor, host
 import numpy as np
 from astropy import units as u
 from sgp4.api import SatrecArray
@@ -34,7 +35,7 @@ from satsim.image.epsf import (
 from satsim.geometry.distortion import DetectorDistortion, DistortionError, sample_distorted_track, distorted_star_motion
 from satsim.geometry.draw import MAX_TRACK_SAMPLES, gen_line, gen_line_from_endpoints, gen_curve_from_points
 from satsim.geometry.random import gen_random_points
-from satsim.geometry.sstr7 import query_by_los
+from satsim.geometry.sstr7 import DEFAULT_SSTR7_PATH, query_by_los
 from satsim.geometry import gcvs5
 from satsim.geometry.csvsc import query_by_los as csvsc_query_by_los
 from satsim.geometry.sgp4 import (
@@ -64,7 +65,7 @@ from satsim.geometry.observation import create_observation
 from satsim.io.satnet import write_frame, write_annotation, set_frame_annotation, init_annotation
 from satsim.io.image import save_apng
 from satsim.io.czml import save_czml
-from satsim.util import tic, toc, MultithreadedTaskQueue, configure_eager, configure_single_gpu, merge_dicts, Profiler
+from satsim.util import tic, toc, MultithreadedTaskQueue, resolve_device, configure_single_gpu, merge_dicts, Profiler
 from satsim.clouds import (
     cloud_brightness_pe_from_field,
     cloud_field_from_config,
@@ -118,20 +119,24 @@ def gen_multi(ssp, eager=True, output_dir='./', input_dir='./', device=None, mem
         eager: `boolean`, Has no effect. `True` only.
         output_dir: `str`, output directory to save SatNet files.
         input_dir: `str`, typically the input directory of the configuration file.
-        device: `array`, array of GPU device IDs to enable. If `None`, enable all.
+        device: auto, cpu, cuda:N, or a GPU index.
         pid: `int`, an ID to associate this instance to.
         output_debug: `boolean`, output intermediate debug files.
         folder_name: `str`, Optional name for folder to save files to.
     """
-    if(eager):
-        configure_eager()
-
-    if device is not None:
-        logger.info('Starting process id {} on GPU {} with {} MB.'.format(pid, device, memory if memory is not None else 'MAX'))
-        configure_single_gpu(device, memory)
+    device = resolve_device(device)
+    configure_single_gpu(device, memory)
+    logger.info('Starting process %s on %s', pid, device)
 
     queue = MultithreadedTaskQueue()
+    try:
+        _generate_sets(ssp, eager, output_dir, input_dir, device, pid, output_debug, folder_name, queue)
+    finally:
+        queue.stop()
+        queue.waitUntilEmpty()
 
+
+def _generate_sets(ssp, eager, output_dir, input_dir, device, pid, output_debug, folder_name, queue):
     n = ssp['sim']['samples'] if 'samples' in ssp['sim'] else 1
 
     for set_num in range(n):
@@ -160,19 +165,31 @@ def gen_multi(ssp, eager=True, output_dir='./', input_dir='./', device=None, mem
         tssp['_input_dir'] = input_dir
 
         # run the transformed parameters
-        dir_name = gen_images(tssp, eager, output_dir, set_num, queue=queue, output_debug=output_debug, set_name=folder_name)
+        dir_name = gen_images(tssp, eager, output_dir, set_num, queue=queue, output_debug=output_debug, set_name=folder_name, device=device)
 
         # save intermediate transforms
         save_debug(issp, dir_name)
 
         logger.info('Finished set {} of {} in {} sec on process {}.'.format(set_num + 1, n, toc('gen_set', set_num), pid))
 
-    queue.stop()
-    queue.waitUntilEmpty()
-    logger.info('SatSim process {} exiting.'.format(pid))
+    logger.info('SatSim process {} finished rendering.'.format(pid))
 
 
-def gen_images(ssp, eager=True, output_dir='./', sample_num=0, output_debug=False, queue=None, set_name=None):
+def _create_sample_directory(output_dir, timestamp):
+    """Atomically reserve a directory even if Windows workers read the same clock tick."""
+    base = os.path.join(output_dir, timestamp.isoformat().replace(':', '-'))
+    path = base
+    suffix = 0
+    while True:
+        try:
+            os.makedirs(path)
+            return path
+        except FileExistsError:
+            suffix += 1
+            path = f'{base}-{suffix}'
+
+
+def gen_images(ssp, eager=True, output_dir='./', sample_num=0, output_debug=False, queue=None, set_name=None, device=None):
     """Generates a single set of images.
 
     Examples::
@@ -191,25 +208,32 @@ def gen_images(ssp, eager=True, output_dir='./', sample_num=0, output_debug=Fals
         output_dir: `str`, output directory to save SatNet files.
         sample_num: `int`, recorded to annotation files.
         output_debug: `boolean`, output intermediate debug files.
-        queue: `MultithreadedTaskQueue`, if not None, files will be written.
+        queue: Optional shared output queue. Without one the call waits for all writes.
+        device: auto, cpu, cuda:N, or a GPU index.
         set_name: `str`, sets the directory name to save the images to, if None, is set to current time.
 
     Returns:
         A `str`, directory to where the output files are saved.
     """
+    if queue is None:
+        queue = MultithreadedTaskQueue()
+        try:
+            return gen_images(ssp, eager, output_dir, sample_num, output_debug, queue, set_name, device)
+        finally:
+            queue.stop()
+            queue.waitUntilEmpty()
     ssp_orig = copy.deepcopy(ssp)
 
     (num_frames, t_exposure, h_fpa_os, w_fpa_os, s_osf, y_ifov, x_ifov, a2d_dtype, height, width) = _parse_sensor_params(ssp)
 
     dt = datetime.now()
     if set_name is None:
-        dir_name = os.path.join(output_dir, dt.isoformat().replace(':','-'))
+        dir_name = _create_sample_directory(output_dir, dt)
         set_name = 'sat_{:05d}'.format(sample_num)
     else:
         dir_name = os.path.join(output_dir, set_name)
 
-    # make output dirs
-    os.makedirs(dir_name, exist_ok=True)
+        os.makedirs(dir_name, exist_ok=True)
     dir_debug = os.path.join(dir_name,'Debug')
     if output_debug and not os.path.exists(dir_debug):
         os.makedirs(dir_debug, exist_ok=True)
@@ -224,10 +248,10 @@ def gen_images(ssp, eager=True, output_dir='./', sample_num=0, output_debug=Fals
         x_ifov)
 
     astrometrics_list = []
-    for fpa_digital, frame_num, astrometrics, obs_os_pix, fpa_conv_star, fpa_conv_targ, bg_tf, dc_tf, rn_tf, num_shot_noise_samples, obs_cache, ground_truth, star_os_pix, segmentation in image_generator(ssp, dir_name, output_debug, dir_debug, with_meta=True, num_sets=1):
+    for fpa_digital, frame_num, astrometrics, obs_os_pix, fpa_conv_star, fpa_conv_targ, bg_tensor, dc_tensor, rn_tensor, num_shot_noise_samples, obs_cache, ground_truth, star_os_pix, segmentation in image_generator(ssp, dir_name, output_debug, dir_debug, with_meta=True, num_sets=1, device=device):
         astrometrics_list.append(astrometrics)
         if fpa_digital is not None:
-            snr = signal_to_noise_ratio(fpa_conv_targ, fpa_conv_star + bg_tf + dc_tf, rn_tf)
+            snr = signal_to_noise_ratio(fpa_conv_targ, fpa_conv_star + bg_tensor + dc_tensor, rn_tensor)
             if num_shot_noise_samples is not None:
                 snr = snr * np.sqrt(num_shot_noise_samples)
             meta_data = set_frame_annotation(meta_data, frame_num, h_fpa_os, w_fpa_os, obs_os_pix, [20 * s_osf, 20 * s_osf], snr=snr, star_os_pix=star_os_pix, metadata=astrometrics)
@@ -235,7 +259,7 @@ def gen_images(ssp, eager=True, output_dir='./', sample_num=0, output_debug=Fals
                 queue.task(write_frame, {
                     'dir_name': dir_name,
                     'sat_name': set_name,
-                    'fpa_digital': fpa_digital.numpy(),
+                    'fpa_digital': host(fpa_digital),
                     'meta_data': copy.deepcopy(meta_data),
                     'frame_num': frame_num,
                     'exposure_time': t_exposure,
@@ -436,7 +460,25 @@ def _add_cloud_transmission_to_objects(obs_os_pix, cloud_transmission):
             ob['cloud_transmission_min'] = float(np.min(samples))
 
 
-def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug', with_meta=False, eager=True, num_sets=0):
+def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug',
+                    with_meta=False, eager=True, num_sets=0, device=None):
+    """Yield PyTorch frames on auto, cpu or cuda:N without changing the caller's device."""
+    device = resolve_device(device)
+    frames = _image_generator(ssp, output_dir, output_debug, dir_debug, with_meta, eager, num_sets)
+    sentinel = object()
+    # Exit the placement and grad contexts before handing control back to callers.
+    try:
+        while True:
+            with torch.no_grad(), torch.device(device):
+                frame = next(frames, sentinel)
+            if frame is sentinel:
+                return
+            yield frame
+    finally:
+        frames.close()
+
+
+def _image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug', with_meta=False, eager=True, num_sets=0):
     """Generator function for a single set of images.
 
     Examples::
@@ -447,7 +489,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
 
         # generate SatNet files to the output directory
         for results in image_generator(ssp, eager=True, output_dir='output/'):
-            imshow(results.numpy())
+            imshow(host(results))
 
     Args:
         ssp: `dict`, static satsim configuration and parameters. Any dynamic
@@ -470,9 +512,9 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
             obs_os_pix: `dict`, observations meta data.
             fpa_conv_star: `image`, pristine image with stars.
             fpa_conv_targ: `image`, pristine image with targets.
-            bg_tf: `image`, background image.
-            dc_tf: `image`, dark current image.
-            rn_tf: `image`, read noise image.
+            bg_tensor: `image`, background image.
+            dc_tensor: `image`, dark current image.
+            rn_tensor: `image`, read noise image.
             num_shot_noise_samples: `int`, number of shot noise samples averaged
     """
     tic('init')
@@ -704,7 +746,8 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
         star_ra = ssp['geometry']['stars']['ra'] if 'ra' in ssp['geometry']['stars'] else 0
         star_dec = ssp['geometry']['stars']['dec'] if 'dec' in ssp['geometry']['stars'] else 0
         star_rot = ssp['geometry']['stars']['rotation'] if 'rotation' in ssp['geometry']['stars'] else 0
-        star_path = ssp['geometry']['stars']['path']
+        star_path = (ssp['geometry']['stars'].get('path') or DEFAULT_SSTR7_PATH
+                     if star_mode == 'sstr7' else ssp['geometry']['stars']['path'])
 
     if ssp['geometry']['stars']['motion']['mode'] == 'affine':
         star_rot_rate = ssp['geometry']['stars']['motion']['rotation']
@@ -779,10 +822,10 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
     epsf_lut_cache_param = _epsf_lut_cache_param(ssp, psf_h_os, psf_w_os, y_ifov, x_ifov, s_osf)
 
     def _tensor_mean_float(value):
-        value = tf.cast(value, tf.float32)
-        return float(tf.reduce_mean(value).numpy()) if hasattr(value, 'numpy') else float(np.mean(value))
+        value = tensor(value, torch.float32)
+        return value.mean().item()
 
-    def _epsf_crop_config_for_frame(frame_bg_tf):
+    def _epsf_crop_config_for_frame(frame_bg_tensor):
         if epsf_crop_cfg.get('mode') == 'off':
             return None
 
@@ -790,8 +833,8 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
         if crop_frame_cfg['mode'] == 'manual':
             crop_frame_cfg['threshold_pe'] = float(mv_to_pe(zeropoint, crop_frame_cfg['threshold_mv']) * t_exposure)
         elif crop_frame_cfg['mode'] == 'auto':
-            bg_mean = _tensor_mean_float(frame_bg_tf)
-            dc_mean = _tensor_mean_float(dc_tf)
+            bg_mean = _tensor_mean_float(frame_bg_tensor)
+            dc_mean = _tensor_mean_float(dc_tensor)
             crop_frame_cfg['sigma_pix'] = math.sqrt(max(0.0, rn * rn + en * en + bg_mean + dc_mean))
         return crop_frame_cfg
 
@@ -831,7 +874,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
             s_osf,
             epsf_cfg['kernel_size'],
             normalize=epsf_cfg.get('normalize', False),
-            dtype=tf.float32,
+            dtype=torch.float32,
             phase_oversample=epsf_phase_oversample,
         )
         if use_cache:
@@ -990,7 +1033,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     sim_mode=ssp['sim']['mode'],
                     fallback_to_fft_for_models=epsf_uses_fft_fallback,
                 )
-                logger.debug('Auto temporal oversample factor set to {}.'.format(t_osf.numpy()))
+                logger.debug('Auto temporal oversample factor set to {}.'.format(host(t_osf)))
             else:
                 t_osf = 1
 
@@ -1010,7 +1053,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
         star_catalog = None
         synthetic_star_catalog = None
         if star_mode == 'bins' and distortion is not None and distortion.image_plane == 'ideal':
-            synthetic_star_catalog = tuple(np.asarray(a).copy() for a in (
+            synthetic_star_catalog = tuple(host(a).copy() for a in (
                 r_stars_os, c_stars_os, pe_stars_os, m_stars_os, ra_stars, dec_stars))
 
         # gen psf
@@ -1022,29 +1065,30 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
 
         if pydash.objects.has(ssp, 'augment.background.stray'):
             bg = ssp['augment']['background']['stray'](bg)
-            bg = tf.cast(bg, tf.float32)
-            bg = tf.where(tf.math.is_nan(bg), tf.zeros_like(bg), bg)
-            background_components = apply_background_stray_augmentation(background_components, bg)
+            bg = tensor(bg, torch.float32)
+            bg = torch.where(torch.isnan(bg), torch.zeros_like(bg), bg)
+            background_components = apply_background_stray_augmentation(background_components, host(bg))
 
         logger.debug('Exposure time {}.'.format(t_exposure))
-        logger.debug('Background pe/pix {}.'.format(np.mean(bg)))
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug('Background pe/pix %s.', _tensor_mean_float(bg))
         logger.debug('Finished initializing variables in {} sec.'.format(toc('init')))
 
         star_uid_map = {}
         obs_cache = [None] * len(obs)
         batch_cache = {}
-        gain_tf = tf.cast(gain, tf.float32)
-        background_component_tfs = {
-            key: tf.cast(value, tf.float32)
+        gain_tensor = tensor(gain, torch.float32)
+        background_component_tensors = {
+            key: tensor(value, torch.float32)
             for key, value in background_components.items()
             if key.endswith('_pe')
         }
         background_component_active = background_components['active']
-        dc_tf = tf.cast(dc, tf.float32)
-        bias_tf = tf.cast(bias, tf.float32)
-        _rn = tf.cast(rn, tf.float32)
-        _en = tf.cast(en, tf.float32)
-        rn_tf = tf.math.sqrt(_rn * _rn + _en * _en)
+        dc_tensor = tensor(dc, torch.float32)
+        bias_tensor = tensor(bias, torch.float32)
+        _rn = tensor(rn, torch.float32)
+        _en = tensor(en, torch.float32)
+        rn_tensor = torch.sqrt(_rn * _rn + _en * _en)
         cloud_motion = None
         cloud_source_field = None
         cloud_has_brightness = False
@@ -1093,17 +1137,17 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                 cloud_has_brightness = any(layer.config.brightness is not None for layer in cloud_source_field.layers)
 
         misc_param = None
-        misc_tf_static = None
+        misc_tensor_static = None
         input_dir = ssp.get('_input_dir', './')
         if misc_param_cfg is not None:
             if isinstance(misc_param_cfg, (dict, list)):
                 misc_param = misc_param_cfg
             else:
-                misc_tf_static = tf.cast(misc_param_cfg, tf.float32)
+                misc_tensor_static = tensor(misc_param_cfg, torch.float32)
         elif 'fpa' in ssp and 'noise' in ssp['fpa']:
             misc_static = ssp['fpa']['noise'].get('misc')
             if misc_static is not None:
-                misc_tf_static = tf.cast(misc_static, tf.float32)
+                misc_tensor_static = tensor(misc_static, torch.float32)
 
         # gen frame and yield
         for frame_num in range(num_frames):
@@ -1202,25 +1246,25 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                 ts_mid,
             )
             astrometrics['background'].update(frame_background_components['metadata'])
-            frame_background_component_tfs = dict(background_component_tfs)
+            frame_background_component_tensors = dict(background_component_tensors)
             frame_background_component_active = dict(background_component_active)
             for key, value in frame_background_components['components'].items():
-                frame_background_component_tfs[key] = tf.cast(value, tf.float32)
+                frame_background_component_tensors[key] = tensor(value, torch.float32)
             frame_background_component_active.update(frame_background_components['active'])
             frame_pre_cloud_component_keys = [
-                key for key in frame_background_component_tfs
+                key for key in frame_background_component_tensors
                 if (
                     key.startswith('background_')
                     and key.endswith('_pe')
                     and key not in ('background_pre_cloud_pe', 'background_pe')
                 )
             ]
-            frame_pre_cloud_bg_tf = sum(
-                [frame_background_component_tfs[key] for key in frame_pre_cloud_component_keys],
-                tf.cast(0.0, tf.float32),
+            frame_pre_cloud_bg_tensor = sum(
+                [frame_background_component_tensors[key] for key in frame_pre_cloud_component_keys],
+                tensor(0.0, torch.float32),
             )
-            frame_background_component_tfs['background_pre_cloud_pe'] = frame_pre_cloud_bg_tf
-            frame_epsf_crop_cfg = _epsf_crop_config_for_frame(frame_pre_cloud_bg_tf)
+            frame_background_component_tensors['background_pre_cloud_pe'] = frame_pre_cloud_bg_tensor
+            frame_epsf_crop_cfg = _epsf_crop_config_for_frame(frame_pre_cloud_bg_tensor)
 
             # if image rendering is disabled, optionally generate analytical observations and return
             if ssp['sim']['mode'] == 'none':
@@ -1233,8 +1277,8 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                             opp['rrr'] = opp['rrr'] - cp['height_offset']
                             opp['rcc'] = opp['rcc'] - cp['width_offset']
 
-                    bg_val = float(tf.reduce_mean(frame_pre_cloud_bg_tf).numpy()) if hasattr(frame_pre_cloud_bg_tf, 'numpy') else float(np.mean(frame_pre_cloud_bg_tf))
-                    dc_val = float(tf.reduce_mean(dc_tf).numpy()) if hasattr(dc_tf, 'numpy') else float(np.mean(dc_tf))
+                    bg_val = _tensor_mean_float(frame_pre_cloud_bg_tensor)
+                    dc_val = _tensor_mean_float(dc_tensor)
                     rn_val = float(rn)
                     en_val = float(en)
                     obs_list = analytic_obs.generate(
@@ -1266,11 +1310,11 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     elif star_mode == 'csv':
                         r_stars_os, c_stars_os, m_stars_os, ra_stars, dec_stars = csvsc_query_by_los(h_fpa_pad_os, w_fpa_pad_os, y_fov_pad, x_fov_pad, star_ra, star_dec, rot=star_rot, rootPath=star_path, flipud=ssp['fpa']['flip_up_down'], fliplr=ssp['fpa']['flip_left_right'])
 
-                    m_stars_os_base = np.asarray(m_stars_os, dtype=float)
+                    m_stars_os_base = np.asarray(host(m_stars_os), dtype=float)
                     if distortion is not None:
                         # Candidate selection and rendering use frame copies;
                         # stars outside this exposure may enter a later one.
-                        star_catalog = tuple(np.asarray(a).copy() for a in (
+                        star_catalog = tuple(host(a).copy() for a in (
                             r_stars_os, c_stars_os, m_stars_os_base, ra_stars, dec_stars))
                     if gcvs5_enabled and star_mode == 'sstr7':
                         gcvs5_state = gcvs5.prepare_gcvs5_state(
@@ -1300,7 +1344,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
 
             if star_mode in ('sstr7', 'csv'):
                 if m_stars_os_base is None:
-                    m_stars_os_base = np.asarray(m_stars_os, dtype=float)
+                    m_stars_os_base = np.asarray(host(m_stars_os), dtype=float)
 
                 variable_stars = np.full(m_stars_os_base.shape, False, dtype=object)
 
@@ -1334,9 +1378,9 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     mask = distortion.star_candidates(
                         r_stars_os, c_stars_os, s_osf, h_pad_os_div2,
                         t_start_star, t_end_star, star_tran_os, star_rot_rate, celestial_stars)
-                    r_stars_os, c_stars_os, pe_stars_os = [np.asarray(a)[mask] for a in (r_stars_os, c_stars_os, pe_stars_os)]
+                    r_stars_os, c_stars_os, pe_stars_os = [host(a)[mask] for a in (r_stars_os, c_stars_os, pe_stars_os)]
                     m_stars_os, ra_stars, dec_stars = [
-                        np.asarray(a)[mask] for a in (m_stars_os, ra_stars, dec_stars)]
+                        host(a)[mask] for a in (m_stars_os, ra_stars, dec_stars)]
                     if variable_stars is not None:
                         variable_stars = np.asarray(variable_stars)[mask]
                 if celestial_stars or distortion.image_plane == 'ideal':
@@ -1369,20 +1413,20 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     distortion.metadata, temporal_samples=int(t_osf),
                     wcs_convention=distortion.metadata['wcs_export']['convention'])
 
-            t_start_star = tf.cast(t_start_star, tf.float32)
-            t_end_star = tf.cast(t_end_star, tf.float32)
-            r_stars_os = tf.cast(r_stars_os, tf.float32)
-            c_stars_os = tf.cast(c_stars_os, tf.float32)
-            pe_stars_os = tf.cast(pe_stars_os, tf.float32)
+            t_start_star = tensor(t_start_star, torch.float32)
+            t_end_star = tensor(t_end_star, torch.float32)
+            r_stars_os = tensor(r_stars_os, torch.float32)
+            c_stars_os = tensor(c_stars_os, torch.float32)
+            pe_stars_os = tensor(pe_stars_os, torch.float32)
 
-            r_obs_os = tf.cast(r_obs_os, tf.float32)
-            c_obs_os = tf.cast(c_obs_os, tf.float32)
-            pe_obs_os = tf.cast(pe_obs_os, tf.float32)
+            r_obs_os = tensor(r_obs_os, torch.float32)
+            c_obs_os = tensor(c_obs_os, torch.float32)
+            pe_obs_os = tensor(pe_obs_os, torch.float32)
 
             # augment TODO abstract this
             if pydash.objects.has(ssp, 'augment.fpa.psf'):
                 psf_os_curr = ssp['augment']['fpa']['psf'](psf_os)
-                psf_os_curr = tf.cast(psf_os_curr, tf.float32)
+                psf_os_curr = tensor(psf_os_curr, torch.float32)
                 epsf_lut_curr = _build_epsf_lut_for_mode(psf_os_curr, use_cache=False)
             else:
                 psf_os_curr = psf_os
@@ -1422,9 +1466,9 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     return render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os_curr, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=ssp['sim']['star_render_mode'], point_rendering=point_rendering, star_position_transform=star_position_transform)
 
             frame_cloud_field = None
-            cloud_transmission_tf = None
-            cloud_brightness_pe_tf = None
-            cloud_brightness_component_tfs = {}
+            cloud_transmission_tensor = None
+            cloud_brightness_pe_tensor = None
+            cloud_brightness_component_tensors = {}
             frame_cloud_brightness_active = False
             if cloud_source_field is not None:
                 cloud_frame_motion = cloud_motion['frames'][frame_num]
@@ -1437,24 +1481,24 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     layer_offsets_px=cloud_frame_motion.get('layer_total_offsets_px'),
                 )
                 frame_cloud_field.metadata['motion'].update(cloud_frame_motion)
-                cloud_transmission_tf = tf.cast(frame_cloud_field.transmission, tf.float32)
+                cloud_transmission_tensor = tensor(frame_cloud_field.transmission, torch.float32)
                 cloud_brightness_components_np = cloud_brightness_pe_from_field(
                     frame_cloud_field,
                     zeropoint,
                     t_exposure,
                     pixel_area_arcsec2,
                     source_components=_cloud_source_components(
-                        frame_background_component_tfs,
+                        frame_background_component_tensors,
                         astrometrics.get('background', {}),
                     ),
                     return_components=True,
                 )
-                cloud_brightness_pe_tf = tf.cast(
+                cloud_brightness_pe_tensor = tensor(
                     cloud_brightness_components_np['cloud_brightness_pe'],
-                    tf.float32,
+                    torch.float32,
                 )
-                cloud_brightness_component_tfs = {
-                    key: tf.cast(value, tf.float32)
+                cloud_brightness_component_tensors = {
+                    key: tensor(value, torch.float32)
                     for key, value in cloud_brightness_components_np.items()
                 }
                 frame_cloud_brightness_active = (
@@ -1477,16 +1521,16 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
             # pixels (and vice versa) through the PSF tails.
             pe_obs_os_render = pe_obs_os
             pe_stars_os_render = pe_stars_os
-            if cloud_transmission_tf is not None:
+            if cloud_transmission_tensor is not None:
                 cloud_transmission_np = np.asarray(frame_cloud_field.transmission, dtype=np.float32)
-                if int(tf.size(pe_obs_os)) > 0:
+                if int(pe_obs_os.numel()) > 0:
                     obs_transmission = _sample_bilinear_clamped_many(
                         cloud_transmission_np,
-                        oversampled_to_detector(np.asarray(r_obs_os, dtype=np.float64), s_osf),
-                        oversampled_to_detector(np.asarray(c_obs_os, dtype=np.float64), s_osf),
+                        oversampled_to_detector(np.asarray(host(r_obs_os), dtype=np.float64), s_osf),
+                        oversampled_to_detector(np.asarray(host(c_obs_os), dtype=np.float64), s_osf),
                     )
-                    pe_obs_os_render = pe_obs_os * tf.cast(obs_transmission, tf.float32)
-                if int(tf.size(pe_stars_os)) > 0:
+                    pe_obs_os_render = pe_obs_os * tensor(obs_transmission, torch.float32)
+                if int(pe_stars_os.numel()) > 0:
                     # sample at the mid-exposure position, matching the star
                     # annotation sampling in satsim.io.satnet
                     r_stars_mid, c_stars_mid = rotate_and_translate(
@@ -1502,10 +1546,10 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                         r_stars_mid, c_stars_mid = star_position_transform(r_stars_mid, c_stars_mid)
                     star_transmission = _sample_bilinear_clamped_many(
                         cloud_transmission_np,
-                        oversampled_to_detector(np.asarray(r_stars_mid, dtype=np.float64) - h_pad_os_div2, s_osf),
-                        oversampled_to_detector(np.asarray(c_stars_mid, dtype=np.float64) - w_pad_os_div2, s_osf),
+                        oversampled_to_detector(np.asarray(host(r_stars_mid), dtype=np.float64) - h_pad_os_div2, s_osf),
+                        oversampled_to_detector(np.asarray(host(c_stars_mid), dtype=np.float64) - w_pad_os_div2, s_osf),
                     )
-                    pe_stars_os_render = pe_stars_os * tf.cast(star_transmission, tf.float32)
+                    pe_stars_os_render = pe_stars_os * tensor(star_transmission, torch.float32)
                 if obs_model is not None and len(obs_model) > 0:
                     # extended-model sources are attenuated pixelwise in the
                     # pre-convolution oversampled frame
@@ -1515,9 +1559,9 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     col_idx = np.clip(
                         (np.arange(w_fpa_pad_os) - w_pad_os_div2) // s_osf,
                         0, cloud_transmission_np.shape[1] - 1)
-                    cloud_transmission_pad_os_tf = tf.constant(
-                        cloud_transmission_np[np.ix_(row_idx, col_idx)], tf.float32)
-                    obs_model = [om * cloud_transmission_pad_os_tf for om in obs_model]
+                    cloud_transmission_pad_os_tensor = tensor(
+                        cloud_transmission_np[np.ix_(row_idx, col_idx)], torch.float32)
+                    obs_model = [om * cloud_transmission_pad_os_tensor for om in obs_model]
 
             # render
             epsf_render_metadata = {}
@@ -1531,18 +1575,18 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                 astrometrics['epsf'] = _finalize_epsf_metadata(epsf_render_metadata)
                 logger.debug('ePSF crop tiers: {}'.format(astrometrics['epsf']['crop']['tiers']))
 
-            frame_bg_tf = frame_pre_cloud_bg_tf
-            if cloud_transmission_tf is not None:
-                frame_bg_tf = frame_pre_cloud_bg_tf * cloud_transmission_tf + cloud_brightness_pe_tf
+            frame_bg_tensor = frame_pre_cloud_bg_tensor
+            if cloud_transmission_tensor is not None:
+                frame_bg_tensor = frame_pre_cloud_bg_tensor * cloud_transmission_tensor + cloud_brightness_pe_tensor
                 for key in frame_pre_cloud_component_keys:
-                    frame_background_component_tfs[key] = frame_background_component_tfs[key] * cloud_transmission_tf
+                    frame_background_component_tensors[key] = frame_background_component_tensors[key] * cloud_transmission_tensor
                 if frame_cloud_brightness_active:
-                    frame_background_component_tfs.update(cloud_brightness_component_tfs)
-            frame_background_component_tfs['background_pe'] = frame_bg_tf
+                    frame_background_component_tensors.update(cloud_brightness_component_tensors)
+            frame_background_component_tensors['background_pe'] = frame_bg_tensor
 
             # add noise
             with frame_profiler.time('noise'):
-                fpa_conv = (fpa_conv_star + fpa_conv_targ + frame_bg_tf) * gain_tf + dc_tf
+                fpa_conv = (fpa_conv_star + fpa_conv_targ + frame_bg_tensor) * gain_tensor + dc_tensor
                 if ssp['sim']['enable_shot_noise'] is True:
                     fpa_conv_noise = add_photon_noise(fpa_conv, ssp['sim']['num_shot_noise_samples'])
                 else:
@@ -1551,13 +1595,13 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                 if misc_param is not None:
                     misc_val = _eval_misc_noise(ssp, misc_param, frame_num, input_dir)
                     if misc_val is not None:
-                        fpa = fpa + tf.cast(misc_val, tf.float32)
-                elif misc_tf_static is not None:
-                    fpa = fpa + misc_tf_static
+                        fpa = fpa + tensor(misc_val, torch.float32)
+                elif misc_tensor_static is not None:
+                    fpa = fpa + misc_tensor_static
 
             # analog to digital
             with frame_profiler.time('a2d'):
-                fpa_digital = analog_to_digital(fpa + bias_tf, a2d_gain, a2d_fwc, a2d_bias, dtype=a2d_dtype)
+                fpa_digital = analog_to_digital(fpa + bias_tensor, a2d_gain, a2d_fwc, a2d_bias, dtype=a2d_dtype)
 
             # augment TODO abstract this
             if pydash.objects.has(ssp, 'augment.image'):
@@ -1566,7 +1610,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                 elif callable(ssp['augment']['image']['post']):
                     fpa_digital = ssp['augment']['image']['post'](fpa_digital)
                 else:
-                    fpa_digital = fpa_digital + ssp['augment']['image']['post']
+                    fpa_digital = fpa_digital + tensor(ssp['augment']['image']['post'])
 
             # save segmentation matadata
             segmentation = None
@@ -1592,13 +1636,13 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     min_dn = 1
 
                     # sort stars by brightness to ensure bright stars are rendered last
-                    star_order = tf.argsort(pe_stars_os, direction='ASCENDING')
-                    r_stars_os_sort = tf.gather(r_stars_os, star_order)
-                    c_stars_os_sort = tf.gather(c_stars_os, star_order)
-                    pe_stars_os_sort = tf.gather(pe_stars_os, star_order)
-                    m_stars_os_sort = tf.gather(m_stars_os, star_order)
-                    ra_stars_sort = tf.gather(ra_stars, star_order)
-                    dec_stars_sort = tf.gather(dec_stars, star_order)
+                    star_order = torch.argsort(pe_stars_os, descending=False)
+                    r_stars_os_sort = tensor(r_stars_os)[star_order]
+                    c_stars_os_sort = tensor(c_stars_os)[star_order]
+                    pe_stars_os_sort = tensor(pe_stars_os)[star_order]
+                    m_stars_os_sort = tensor(m_stars_os)[star_order]
+                    ra_stars_sort = tensor(ra_stars)[star_order]
+                    dec_stars_sort = tensor(dec_stars)[star_order]
 
                     # for each bright star, create a segmentation mask
                     for i in range(len(ra_stars_sort)):
@@ -1610,7 +1654,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                                 fpa_segmentation = crop(fpa_segmentation, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
 
                             fpa_segmentation = analog_to_digital(fpa_segmentation, a2d_gain, a2d_fwc, 0, dtype=a2d_dtype)
-                            fpa_segmentation = fpa_segmentation.numpy()
+                            fpa_segmentation = host(fpa_segmentation)
                             if np.max(fpa_segmentation.flatten()) > min_dn:
                                 # need to assign a unique id to each star and keep track of it as they could pop in and out of the frame
                                 star_uid = '{}, {}, {}'.format(ra_stars_sort[i], dec_stars_sort[i], m_stars_os_sort[i])
@@ -1621,7 +1665,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                                     star_uid_map[star_uid] = star_id
 
                                 segmentation['star_segmentation'][fpa_segmentation > min_dn] = star_id
-                                seg_id_stars[star_order[i]] = star_id
+                                seg_id_stars[int(star_order[i])] = star_id
                                 logger.debug('Generated star segmentation {}, {} mv.'.format(star_id, m_stars_os_sort[i]))
 
                     # for each observation, create a segmentation mask
@@ -1639,7 +1683,7 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                             fpa_segmentation = crop(fpa_segmentation, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
 
                         fpa_segmentation = analog_to_digital(fpa_segmentation, a2d_gain, a2d_fwc, 0, dtype=a2d_dtype)
-                        fpa_segmentation = fpa_segmentation.numpy()
+                        fpa_segmentation = host(fpa_segmentation)
                         if np.max(fpa_segmentation.flatten()) > min_dn:
                             segmentation['object_segmentation'][fpa_segmentation > min_dn] = ob['id']
                             logger.debug('Generated object segmentation {}, {} mv.'.format(ob['id'], ob['mv']))
@@ -1647,16 +1691,16 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
             snr_aperture_stars = None
 
             # cropped sensor
-            crop_bg_tf = frame_bg_tf
-            crop_dc_tf = dc_tf
-            crop_rn_tf = rn_tf
-            crop_background_component_tfs = dict(frame_background_component_tfs)
-            crop_pre_cloud_bg_tf = frame_pre_cloud_bg_tf
-            crop_cloud_transmission_tf = cloud_transmission_tf
+            crop_bg_tensor = frame_bg_tensor
+            crop_dc_tensor = dc_tensor
+            crop_rn_tensor = rn_tensor
+            crop_background_component_tensors = dict(frame_background_component_tensors)
+            crop_pre_cloud_bg_tensor = frame_pre_cloud_bg_tensor
+            crop_cloud_transmission_tensor = cloud_transmission_tensor
             crop_h_fpa_os = h_fpa_os
             crop_w_fpa_os = w_fpa_os
-            crop_gain_tf = gain_tf
-            crop_bias_tf = bias_tf
+            crop_gain_tensor = gain_tensor
+            crop_bias_tensor = bias_tensor
             if 'crop' in ssp['fpa']:
                 cp = ssp['fpa']['crop']
 
@@ -1665,26 +1709,26 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     fpa_digital = crop(fpa_digital, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
                     fpa_conv_targ = crop(fpa_conv_targ, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
                     fpa_conv_star = crop(fpa_conv_star, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    if len(frame_bg_tf.shape) == 2:
-                        crop_bg_tf = crop(frame_bg_tf, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    if len(frame_pre_cloud_bg_tf.shape) == 2:
-                        crop_pre_cloud_bg_tf = crop(frame_pre_cloud_bg_tf, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    if cloud_transmission_tf is not None:
-                        crop_cloud_transmission_tf = crop(cloud_transmission_tf, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    for key, value in frame_background_component_tfs.items():
+                    if len(frame_bg_tensor.shape) == 2:
+                        crop_bg_tensor = crop(frame_bg_tensor, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                    if len(frame_pre_cloud_bg_tensor.shape) == 2:
+                        crop_pre_cloud_bg_tensor = crop(frame_pre_cloud_bg_tensor, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                    if cloud_transmission_tensor is not None:
+                        crop_cloud_transmission_tensor = crop(cloud_transmission_tensor, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                    for key, value in frame_background_component_tensors.items():
                         if len(value.shape) == 2:
-                            crop_background_component_tfs[key] = crop(value, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    if len(dc_tf.shape) == 2:
-                        crop_dc_tf = crop(dc_tf, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    if len(rn_tf.shape) == 2:
-                        crop_rn_tf = crop(rn_tf, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                            crop_background_component_tensors[key] = crop(value, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                    if len(dc_tensor.shape) == 2:
+                        crop_dc_tensor = crop(dc_tensor, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                    if len(rn_tensor.shape) == 2:
+                        crop_rn_tensor = crop(rn_tensor, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
                     fpa_conv_noise = crop(fpa_conv_noise, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
                     fpa_conv = crop(fpa_conv, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
                     rn_gt = crop(rn_gt, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    if len(gain_tf.shape) == 2:
-                        crop_gain_tf = crop(gain_tf, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
-                    if len(bias_tf.shape) == 2:
-                        crop_bias_tf = crop(bias_tf, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                    if len(gain_tensor.shape) == 2:
+                        crop_gain_tensor = crop(gain_tensor, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
+                    if len(bias_tensor.shape) == 2:
+                        crop_bias_tensor = crop(bias_tensor, cp['height_offset'], cp['width_offset'], cp['height'], cp['width'])
 
                 if star_annotation_positions is not None:
                     star_annotation_positions[0] -= cp['height_offset'] * s_osf
@@ -1704,8 +1748,8 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
                     opp['rcc'] = opp['rcc'] - cp['width_offset']
 
             crop_cloud_transmission_np = None
-            if crop_cloud_transmission_tf is not None:
-                crop_cloud_transmission_np = crop_cloud_transmission_tf.numpy()
+            if crop_cloud_transmission_tensor is not None:
+                crop_cloud_transmission_np = host(crop_cloud_transmission_tensor)
                 _add_cloud_transmission_to_objects(obs_os_pix, crop_cloud_transmission_np)
 
             if frame_cloud_field is not None and (
@@ -1734,14 +1778,14 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
             if has_photometry_segmentation:
                 def _to_numpy(value):
                     if hasattr(value, 'numpy'):
-                        return value.numpy()
+                        return host(value)
                     return np.asarray(value)
 
                 signal_targ_np = _to_numpy(fpa_conv_targ)
                 signal_star_np = _to_numpy(fpa_conv_star)
-                bg_np = _to_numpy(crop_bg_tf)
-                dc_np = _to_numpy(crop_dc_tf)
-                rn_np = _to_numpy(crop_rn_tf)
+                bg_np = _to_numpy(crop_bg_tensor)
+                dc_np = _to_numpy(crop_dc_tensor)
+                rn_np = _to_numpy(crop_rn_tensor)
 
                 background_np = bg_np + dc_np
 
@@ -1784,23 +1828,23 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
             if ssp['sim']['star_annotation_threshold'] is not False:
                 pes_stars_os = pe_stars_os / t_exposure
                 if variable_stars is None:
-                    variable_stars = np.full(np.asarray(m_stars_os).shape, False, dtype=object)
+                    variable_stars = np.full(host(m_stars_os).shape, False, dtype=object)
                 star_os_pix = {
                     'h': crop_h_fpa_os,
                     'w': crop_w_fpa_os,
                     'h_pad': h_pad_os_div2,
                     'w_pad': w_pad_os_div2,
-                    'rr': r_stars_os,
-                    'cc': c_stars_os,
-                    'pe': pes_stars_os,
-                    'mv': m_stars_os if m_stars_os is not None else pe_to_mv(zeropoint, pes_stars_os),
+                    'rr': host(r_stars_os),
+                    'cc': host(c_stars_os),
+                    'pe': host(pes_stars_os),
+                    'mv': m_stars_os if m_stars_os is not None else pe_to_mv(zeropoint, host(pes_stars_os)),
                     'variable': variable_stars,
                     'ra': ra_stars,
                     'dec': dec_stars,
                     'seg_id': seg_id_stars,
                     'snr_aperture': snr_aperture_stars,
-                    't_start': t_start_star,
-                    't_end': t_end_star,
+                    't_start': host(t_start_star),
+                    't_end': host(t_end_star),
                     'rot': star_rot_rate,
                     'tran': star_tran_os,
                     'min_mv': ssp['sim']['star_annotation_threshold'] if isinstance(ssp['sim']['star_annotation_threshold'], numbers.Number) else 15
@@ -1814,33 +1858,33 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
 
             if ssp['sim']['save_ground_truth']:
                 ground_truth = OrderedDict()
-                ground_truth['target_pe'] = fpa_conv_targ.numpy()
-                ground_truth['star_pe'] = fpa_conv_star.numpy()
-                ground_truth['background_pe'] = crop_bg_tf.numpy()
-                if crop_cloud_transmission_tf is not None:
-                    ground_truth['background_pre_cloud_pe'] = crop_pre_cloud_bg_tf.numpy()
-                    ground_truth['cloud_transmission'] = crop_cloud_transmission_tf.numpy()
+                ground_truth['target_pe'] = host(fpa_conv_targ)
+                ground_truth['star_pe'] = host(fpa_conv_star)
+                ground_truth['background_pe'] = host(crop_bg_tensor)
+                if crop_cloud_transmission_tensor is not None:
+                    ground_truth['background_pre_cloud_pe'] = host(crop_pre_cloud_bg_tensor)
+                    ground_truth['cloud_transmission'] = host(crop_cloud_transmission_tensor)
                 for key in frame_pre_cloud_component_keys:
                     if frame_background_component_active.get(key, False):
-                        ground_truth[key] = crop_background_component_tfs[key].numpy()
-                if frame_cloud_brightness_active and 'cloud_brightness_pe' in crop_background_component_tfs:
-                    ground_truth['cloud_brightness_pe'] = crop_background_component_tfs['cloud_brightness_pe'].numpy()
-                    if 'cloud_config_brightness_pe' in crop_background_component_tfs:
-                        ground_truth['cloud_config_brightness_pe'] = crop_background_component_tfs['cloud_config_brightness_pe'].numpy()
-                    if 'cloud_source_brightness_pe' in crop_background_component_tfs:
-                        ground_truth['cloud_source_brightness_pe'] = crop_background_component_tfs['cloud_source_brightness_pe'].numpy()
-                ground_truth['dark_current_pe'] = crop_dc_tf.numpy()
-                ground_truth['photon_noise_pe'] = (fpa_conv_noise - fpa_conv).numpy()
-                ground_truth['read_noise_pe'] = rn_gt.numpy()
-                ground_truth['gain'] = crop_gain_tf.numpy()
-                ground_truth['bias_pe'] = crop_bias_tf.numpy()
+                        ground_truth[key] = host(crop_background_component_tensors[key])
+                if frame_cloud_brightness_active and 'cloud_brightness_pe' in crop_background_component_tensors:
+                    ground_truth['cloud_brightness_pe'] = host(crop_background_component_tensors['cloud_brightness_pe'])
+                    if 'cloud_config_brightness_pe' in crop_background_component_tensors:
+                        ground_truth['cloud_config_brightness_pe'] = host(crop_background_component_tensors['cloud_config_brightness_pe'])
+                    if 'cloud_source_brightness_pe' in crop_background_component_tensors:
+                        ground_truth['cloud_source_brightness_pe'] = host(crop_background_component_tensors['cloud_source_brightness_pe'])
+                ground_truth['dark_current_pe'] = host(crop_dc_tensor)
+                ground_truth['photon_noise_pe'] = (fpa_conv_noise - fpa_conv).detach().cpu().numpy()
+                ground_truth['read_noise_pe'] = host(rn_gt)
+                ground_truth['gain'] = host(crop_gain_tensor)
+                ground_truth['bias_pe'] = host(crop_bias_tensor)
             else:
                 ground_truth = None
 
             if ssp['sim'].get('analytical_obs', False):
                 with frame_profiler.time('analytical'):
-                    bg_val = float(tf.reduce_mean(crop_bg_tf).numpy()) if hasattr(crop_bg_tf, 'numpy') else float(np.mean(crop_bg_tf))
-                    dc_val = float(tf.reduce_mean(crop_dc_tf).numpy()) if hasattr(crop_dc_tf, 'numpy') else float(np.mean(crop_dc_tf))
+                    bg_val = _tensor_mean_float(crop_bg_tensor)
+                    dc_val = _tensor_mean_float(crop_dc_tensor)
                     rn_val = float(rn)
                     en_val = float(en)
 
@@ -1858,33 +1902,33 @@ def image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug'
             if output_debug:
                 if fpa_os_w_targets is not None:
                     with open(os.path.join(dir_debug, 'fpa_os_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                        pickle.dump(fpa_os_w_targets.numpy(), picklefile)
+                        pickle.dump(host(fpa_os_w_targets), picklefile)
                 if fpa_conv_os is not None:
                     with open(os.path.join(dir_debug, 'fpa_conv_os_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                        pickle.dump(fpa_conv_os.numpy(), picklefile)
+                        pickle.dump(host(fpa_conv_os), picklefile)
                 if fpa_conv_crop is not None:
                     with open(os.path.join(dir_debug, 'fpa_conv_crop_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                        pickle.dump(fpa_conv_crop.numpy(), picklefile)
+                        pickle.dump(host(fpa_conv_crop), picklefile)
                 with open(os.path.join(dir_debug, 'fpa_conv_star_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                    pickle.dump(fpa_conv_star.numpy(), picklefile)
+                    pickle.dump(host(fpa_conv_star), picklefile)
                 with open(os.path.join(dir_debug, 'fpa_conv_targ_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                    pickle.dump(fpa_conv_targ.numpy(), picklefile)
+                    pickle.dump(host(fpa_conv_targ), picklefile)
                 with open(os.path.join(dir_debug, 'fpa_conv_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                    pickle.dump(fpa_conv.numpy(), picklefile)
+                    pickle.dump(host(fpa_conv), picklefile)
                 with open(os.path.join(dir_debug, 'fpa_conv_noise_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                    pickle.dump(fpa_conv_noise.numpy(), picklefile)
+                    pickle.dump(host(fpa_conv_noise), picklefile)
                 with open(os.path.join(dir_debug, 'fpa_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                    pickle.dump(fpa.numpy(), picklefile)
+                    pickle.dump(host(fpa), picklefile)
                 with open(os.path.join(dir_debug, 'fpa_digital_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                    pickle.dump(fpa_digital.numpy(), picklefile)
+                    pickle.dump(host(fpa_digital), picklefile)
                 with open(os.path.join(dir_debug, 'stars_os_{}.pickle'.format(frame_num)), 'wb') as picklefile:
-                    pickle.dump([r_stars_os.numpy(), c_stars_os.numpy(), pe_stars_os.numpy(), t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os], picklefile)
+                    pickle.dump([host(r_stars_os), host(c_stars_os), host(pe_stars_os), float(t_start_star), float(t_end_star), int(t_osf), star_rot_rate, star_tran_os], picklefile)
 
             frame_profiler.stop('total', frame_total)
             frame_profiler.log(order_times=frame_time_order)
 
             if with_meta:
-                yield fpa_digital, frame_num, astrometrics.copy(), obs_os_pix, fpa_conv_star, fpa_conv_targ, crop_bg_tf, crop_dc_tf, crop_rn_tf, ssp['sim']['num_shot_noise_samples'], obs_cache, ground_truth, star_os_pix, segmentation
+                yield fpa_digital, frame_num, astrometrics.copy(), obs_os_pix, fpa_conv_star, fpa_conv_targ, crop_bg_tensor, crop_dc_tensor, crop_rn_tensor, ssp['sim']['num_shot_noise_samples'], obs_cache, ground_truth, star_os_pix, segmentation
             else:
                 yield fpa_digital
 
@@ -1895,7 +1939,7 @@ def _gen_psf(ssp, height, width, y_ifov, x_ifov, s_osf):
     if ssp['sim']['mode'] != 'none':
         if not isinstance(ssp['fpa']['psf'], dict):  # loaded from config
             psf_os = ssp['fpa']['psf']
-            psf_os = tf.cast(psf_os, tf.float32)
+            psf_os = tensor(psf_os, torch.float32)
         elif ssp['fpa']['psf']['mode'] == 'gaussian':
             logger.debug('Generating {} PSF.'.format(ssp['fpa']['psf']['mode']))
             eod = ssp['fpa']['psf']['eod']
@@ -1907,7 +1951,7 @@ def _gen_psf(ssp, height, width, y_ifov, x_ifov, s_osf):
             psf_config = _psf_config_for_generation(ssp, height, width, s_osf)
             psf_os = gen_from_poppy_configuration(height / s_osf, width / s_osf, y_ifov, x_ifov, s_osf, psf_config)
             save_cache(psf_config, psf_os)
-            psf_os = tf.cast(psf_os, tf.float32)
+            psf_os = tensor(psf_os, torch.float32)
         elif ssp['fpa']['psf']['mode'] == 'none':
             logger.debug('PSF disabled (mode=none).')
             psf_os = None
@@ -2054,7 +2098,7 @@ def _epsf_lut_cache_param(ssp, height_os, width_os, y_ifov, x_ifov, s_osf):
         'cache_type': 'epsf_lut',
         # Older LUTs may contain registration or legacy CPU FFT errors. Rebuild
         # for every device: a CPU-generated table can also be loaded on a GPU.
-        'cache_version': 3,
+        'cache_version': 4,
         'render_mode': 'epsf',
         's_osf': int(s_osf),
         'psf_generation_shape_os': [int(height_os), int(width_os)],
@@ -2074,14 +2118,14 @@ def _load_epsf_lut_cache(cache_param):
         return None
 
     logger.debug('Loaded ePSF LUT cache.')
-    return tf.cast(value, tf.float32)
+    return tensor(value, torch.float32)
 
 
 def _save_epsf_lut_cache(cache_param, epsf_lut):
     if cache_param is None:
         return
 
-    value = epsf_lut.numpy() if hasattr(epsf_lut, 'numpy') else epsf_lut
+    value = host(epsf_lut) if hasattr(epsf_lut, 'numpy') else epsf_lut
     save_cache(cache_param, value)
 
 
@@ -2150,16 +2194,16 @@ def _auto_temporal_osf_for_star_motion(
         star_rot_rate,
         star_tran_os,
     )
-    rrr -= [0, h_fpa_pad_os]
-    ccc -= [0, w_fpa_pad_os]
-    trail_os = tf.reduce_max(tf.sqrt(rrr * rrr + ccc * ccc))
+    rrr -= rrr.new_tensor([0, h_fpa_pad_os])
+    ccc -= ccc.new_tensor([0, w_fpa_pad_os])
+    trail_os = torch.max(torch.sqrt(rrr * rrr + ccc * ccc))
 
     if sim_mode == 'epsf' and not fallback_to_fft_for_models:
-        t_osf = tf.cast(tf.math.ceil(trail_os / tf.cast(s_osf, tf.float32)) + 1, tf.int32)
+        t_osf = tensor(torch.ceil(trail_os / tensor(s_osf, torch.float32)) + 1, torch.int32)
     else:
         # Preserve the legacy FFT oversampled-pixel rule.
-        t_osf = tf.cast(trail_os + 1, tf.int32)
-    return tf.maximum(t_osf, tf.constant(1, tf.int32))
+        t_osf = tensor(trail_os + 1, torch.int32)
+    return torch.maximum(t_osf, tensor(1, torch.int32))
 
 
 def _offset_seed_tree(value, offset):
@@ -2718,14 +2762,14 @@ def _gen_objects(ssp, render_mode,
             if 'model' in o and not has_brightness_model:
                 if render_mode != 'piecewise':
                     if callable(o['model']):
-                        fpa_os_w_targets = tf.zeros([h_fpa_pad_os, w_fpa_pad_os], tf.float32)
+                        fpa_os_w_targets = torch.zeros([h_fpa_pad_os, w_fpa_pad_os], dtype=torch.float32)
                         patch = o['model'](x=None, t=ott[0])
                         fpa_os_w_targets = add_patch(fpa_os_w_targets, orr_render, occ_render, opp_render, patch, h_pad_os_div2, w_pad_os_div2)
                         obs_model.append(fpa_os_w_targets)
                         # TODO support sub-sample patching
                     elif o['model']['mode'] == 'sprite':
                         patch = load_sprite_from_file(filename=o['model']['filename']) if 'mode' in o['model'] else o['model']
-                        fpa_os_clear = tf.zeros([h_fpa_pad_os, w_fpa_pad_os], tf.float32)
+                        fpa_os_clear = torch.zeros([h_fpa_pad_os, w_fpa_pad_os], dtype=torch.float32)
                         fpa_os_w_targets = add_patch(fpa_os_clear, orr_render, occ_render, opp_render, patch, h_pad_os_div2, w_pad_os_div2)
                         obs_model.append(fpa_os_w_targets)
                 else:
@@ -3130,17 +3174,17 @@ def _cloud_wind_offsets_px(layer_configs, geometry, elapsed_s):
     return offsets
 
 
-def _cloud_source_components(background_component_tfs, background_metadata=None):
+def _cloud_source_components(background_component_tensors, background_metadata=None):
     background_metadata = background_metadata or {}
     solar = None
     for key in ('background_twilight_pe', 'background_daytime_pe'):
-        value = background_component_tfs.get(key)
+        value = background_component_tensors.get(key)
         if value is None:
             continue
         solar = value if solar is None else solar + value
-    lunar = background_component_tfs.get('background_moon_pe')
+    lunar = background_component_tensors.get('background_moon_pe')
     return {
-        'artificial': background_component_tfs.get('background_skyglow_pe'),
+        'artificial': background_component_tensors.get('background_skyglow_pe'),
         'lunar': None if lunar is None else {
             'pe': lunar,
             'metadata': background_metadata.get('moon', {}),

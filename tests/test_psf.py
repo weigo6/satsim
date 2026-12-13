@@ -1,14 +1,10 @@
 """Tests for `satsim.image.psf` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import numpy as np
 
 from satsim.image.psf import eod_to_sigma, gen_gaussian, gen_from_poppy_configuration
 from satsim.image.fpa import downsample
-from satsim.util import configure_eager
 
-configure_eager()
 
 
 def test_eod_to_sigma():
@@ -30,8 +26,8 @@ def test_gen_gaussian_eod():
 
     psf = downsample(psf, osf)
 
-    np.testing.assert_almost_equal(np.max(psf.numpy()), eod, decimal=2)
-    np.testing.assert_almost_equal(np.sum(psf.numpy()), 1.0, decimal=5)
+    np.testing.assert_almost_equal(np.max(psf.numpy(force=True)), eod, decimal=2)
+    np.testing.assert_almost_equal(np.sum(psf.numpy(force=True)), 1.0, decimal=5)
 
     # test non-square
     h = 51
@@ -44,9 +40,9 @@ def test_gen_gaussian_eod():
 
     psf = downsample(psf, osf)
 
-    np.testing.assert_array_equal(psf.get_shape(), [h,w])
-    np.testing.assert_almost_equal(np.max(psf.numpy()), eod, decimal=4)
-    np.testing.assert_almost_equal(np.sum(psf.numpy()), 1.0, decimal=5)
+    np.testing.assert_array_equal(psf.shape, [h,w])
+    np.testing.assert_almost_equal(np.max(psf.numpy(force=True)), eod, decimal=4)
+    np.testing.assert_almost_equal(np.sum(psf.numpy(force=True)), 1.0, decimal=5)
 
 
 def test_gen_poppy():

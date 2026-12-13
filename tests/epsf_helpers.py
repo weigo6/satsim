@@ -2,10 +2,7 @@
 import contextlib
 
 import numpy as np
-import tensorflow as tf
-
-from tensorflow.python.eager import context
-from tensorflow.python.framework import config as tf_config
+import torch
 
 import satsim.image.epsf as epsf
 
@@ -113,7 +110,7 @@ def routed(accumulator):
 
     epsf._accumulate_stars_cpu = spy
     try:
-        with tf.device('/CPU:0') if accumulator == 'cpu' else contextlib.nullcontext():
+        with torch.device('cpu') if accumulator == 'cpu' else contextlib.nullcontext():
             yield
     finally:
         epsf._accumulate_stars_cpu = accumulate
@@ -122,22 +119,15 @@ def routed(accumulator):
 
 @contextlib.contextmanager
 def deterministic_ops(seed=42):
-    """Run the block with TensorFlow op determinism and a global seed, then restore both.
-
-    GPU scatter-adds sum in an unspecified order, so two renders of one scene
-    match bitwise only under op determinism, which also rejects unseeded
-    random ops.
-    """
-    was_enabled = tf_config.is_op_determinism_enabled()
-    previous_seed = context.global_seed()
-    tf_config.enable_op_determinism()
-    tf.random.set_seed(seed)
-    try:
-        yield
-    finally:
-        tf.random.set_seed(previous_seed)
-        if not was_enabled:
-            tf_config.disable_op_determinism()
+    """Preserve the caller's RNG and deterministic algorithm settings."""
+    previous = torch.are_deterministic_algorithms_enabled()
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        torch.use_deterministic_algorithms(True)
+        try:
+            yield
+        finally:
+            torch.use_deterministic_algorithms(previous)
 
 
 def assert_renders_match(render_pair, source_flux):

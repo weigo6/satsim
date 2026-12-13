@@ -1,17 +1,13 @@
 """Tests for `czml` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import json
 
 from satsim import config, image_generator
 from satsim.io.czml import save_czml
-from satsim.util import configure_eager
 
 
 def test_czml():
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_poppy.json')
     ssp, d = config.transform(ssp, max_stages=10, with_debug=True)
@@ -49,7 +45,6 @@ def test_czml():
 
 def test_czml_space_observer():
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_site_tle_simple.json')
     ssp, d = config.transform(ssp, max_stages=10, with_debug=True)

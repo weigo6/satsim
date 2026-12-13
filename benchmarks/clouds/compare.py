@@ -120,7 +120,7 @@ def main():
         'system': platform.platform(),
         'threads': {key: os.environ.get(key) for key in
                     ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'NUMBA_NUM_THREADS',
-                     'TF_NUM_INTRAOP_THREADS', 'TF_NUM_INTEROP_THREADS')},
+                     'MKL_NUM_THREADS')},
     }
     fig, axes = plt.subplots(3, 3, figsize=(11, 11), constrained_layout=True)
     detail, detail_axes = plt.subplots(3, 2, figsize=(11, 9), constrained_layout=True)
@@ -310,7 +310,7 @@ def write_report(results, output):
               '  and coverage quantiles; only crops of the same generated field share the map.', '',
               '## Reproduce', '', 'From the repository root:', '', '```bash',
               'PYTHONPATH=. OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 \\',
-              '  TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 CUDA_VISIBLE_DEVICES=-1 \\',
+              '  CUDA_VISIBLE_DEVICES=-1 \\',
               '  python3 benchmarks/clouds/compare.py', '```', '',
               'Optionally supply `--junit` and `--targeted-junit` with freshly generated',
               'pytest XML files to include test counts and evidence hashes. The baseline',

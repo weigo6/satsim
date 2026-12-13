@@ -83,7 +83,7 @@
         "ra": 30.0,
         "dec": 30.0,
         "rotation": 0.0,
-        "path": "/workspace/share/sstrc7",
+        "path": "share/sstrc7",
         "motion": {
             "mode": "affine-polar",
             "rotation": 0,

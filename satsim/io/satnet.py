@@ -7,7 +7,8 @@ from collections import OrderedDict
 
 import numpy as np
 import tifffile
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor, host
 
 from satsim.io import fits, image
 from satsim.config import save_json
@@ -79,7 +80,7 @@ def set_frame_annotation(data,frame_num,height,width,obs,box_size=None,box_pad=0
     objs = data['data']['objects'] = []
 
     if snr is not None:
-        snra = snr.numpy()
+        snra = snr.detach().cpu().numpy()
 
     for o in obs:
         annotation = _annotate_object(height, width, o['rr'], o['cc'], o['mv'], o['pe'], o.get('id'), filter_ob, box_size, box_pad, "Satellite", 1, object_name=o.get('object_name'), object_id=o.get('object_id'))
@@ -299,10 +300,10 @@ def _generate_star_annotations(height, width, h_pad_os, w_pad_os, r_stars_os, c_
         A `dict`, the star annotations
     """
     if seg_id_stars is None:
-        seg_id_stars = np.full_like(r_stars_os, -1, dtype=int)
+        seg_id_stars = np.full_like(host(r_stars_os), -1, dtype=int)
 
-    mask = tf.math.less_equal(m_stars_os, min_mv)
-    mask_np = mask.numpy() if hasattr(mask, "numpy") else np.asarray(mask)
+    mask = tensor(m_stars_os) <= min_mv
+    mask_np = mask.detach().cpu().numpy() if hasattr(mask, "numpy") else np.asarray(mask)
     variable_masked = None
     if variable is None:
         variable_masked = [False] * int(np.sum(mask_np))
@@ -316,21 +317,21 @@ def _generate_star_annotations(height, width, h_pad_os, w_pad_os, r_stars_os, c_
     h_minus_1 = height - 1.0
     w_minus_1 = width - 1.0
 
-    r_stars_os = tf.convert_to_tensor(r_stars_os, dtype=tf.float32)
-    c_stars_os = tf.convert_to_tensor(c_stars_os, dtype=tf.float32)
-    pe_stars_os = tf.convert_to_tensor(pe_stars_os, dtype=tf.float32)
-    m_stars_os = tf.convert_to_tensor(m_stars_os, dtype=tf.float32)
-    sky_dtype = tf.float64 if annotation_positions is not None else tf.float32
-    ra_stars = tf.convert_to_tensor(ra_stars, dtype=sky_dtype)
-    dec_stars = tf.convert_to_tensor(dec_stars, dtype=sky_dtype)
-    seg_id_stars = tf.convert_to_tensor(seg_id_stars, dtype=tf.int32)
+    r_stars_os = tensor(r_stars_os, dtype=torch.float32)
+    c_stars_os = tensor(c_stars_os, dtype=torch.float32)
+    pe_stars_os = tensor(pe_stars_os, dtype=torch.float32)
+    m_stars_os = tensor(m_stars_os, dtype=torch.float32)
+    sky_dtype = torch.float64 if annotation_positions is not None else torch.float32
+    ra_stars = tensor(ra_stars, dtype=sky_dtype)
+    dec_stars = tensor(dec_stars, dtype=sky_dtype)
+    seg_id_stars = tensor(seg_id_stars, dtype=torch.int32)
 
     (rr0, cc0) = rotate_and_translate(h_minus_1, w_minus_1, r_stars_os[mask], c_stars_os[mask], t_start_star, star_rot_rate, star_tran_os)
     (rrm, ccm) = rotate_and_translate(h_minus_1, w_minus_1, r_stars_os[mask], c_stars_os[mask], (t_start_star + t_end_star) * 0.5, star_rot_rate, star_tran_os)
     (rr1, cc1) = rotate_and_translate(h_minus_1, w_minus_1, r_stars_os[mask], c_stars_os[mask], t_end_star, star_rot_rate, star_tran_os)
 
-    rr = np.stack([rr0, rrm, rr1], axis=1) - h_pad_os
-    cc = np.stack([cc0, ccm, cc1], axis=1) - w_pad_os
+    rr = host(torch.stack([rr0, rrm, rr1], dim=1)) - h_pad_os
+    cc = host(torch.stack([cc0, ccm, cc1], dim=1)) - w_pad_os
     if annotation_positions is not None:
         rr = np.asarray(annotation_positions[0])[mask_np] - h_pad_os
         cc = np.asarray(annotation_positions[1])[mask_np] - w_pad_os
@@ -345,11 +346,11 @@ def _generate_star_annotations(height, width, h_pad_os, w_pad_os, r_stars_os, c_
     for r, c, pe, mv, ra, dec, sid, var, snr_ap in zip(
         rr,
         cc,
-        pe_stars_os[mask].numpy(),
-        m_stars_os[mask].numpy(),
-        ra_stars[mask].numpy(),
-        dec_stars[mask].numpy(),
-        seg_id_stars[mask].numpy(),
+        pe_stars_os[mask].detach().cpu().numpy(),
+        m_stars_os[mask].detach().cpu().numpy(),
+        ra_stars[mask].detach().cpu().numpy(),
+        dec_stars[mask].detach().cpu().numpy(),
+        seg_id_stars[mask].detach().cpu().numpy(),
         variable_masked,
         snr_aperture_masked,
     ):

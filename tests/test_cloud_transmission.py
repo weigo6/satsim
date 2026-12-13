@@ -168,7 +168,7 @@ def test_rendered_flux_and_annotations_agree_for_bounded_clouds(mode, velocity):
     ssp['clouds'] = [{'type': 'custom', 'seed': 123, 'coverage': 1,
                       'feature_scales_m': [5, 10], 'transmission': {'min': 0.2, 'max': 0.8}}]
     cloudy, clear = _cloudy_and_clear_frames(ssp)
-    measured = np.sum(cloudy[0][5].numpy()) / np.sum(clear[0][5].numpy())
+    measured = np.sum(cloudy[0][5].numpy(force=True)) / np.sum(clear[0][5].numpy(force=True))
     np.testing.assert_allclose(measured, cloudy[0][3][0]['cloud_transmission'], rtol=1e-3)
     truth = np.asarray(cloudy[0][11]['cloud_transmission'])
     assert truth.min() >= 0.2 - 1e-6

@@ -58,19 +58,19 @@ def test_unknown():
 def test_run_eager_json():
 
     runner = CliRunner()
-    result = runner.invoke(cli.main, ['--debug', 'INFO', 'run', '--device', '0', '--mode', 'eager', '--output_dir', './.images', './tests/config_dynamic.json'])
+    result = runner.invoke(cli.main, ['--debug', 'INFO', 'run', '--device', 'auto', '--mode', 'eager', '--output_dir', './.images', './tests/config_dynamic.json'])
     assert result.exit_code == 0
 
 
 def test_run_eager_json_sgp4_sttr7():
 
     runner = CliRunner()
-    result = runner.invoke(cli.main, ['--debug', 'INFO', 'run', '--device', '0', '--mode', 'eager', '--output_dir', './.images', './tests/config_static_sttr7_sgp4.json'])
+    result = runner.invoke(cli.main, ['--debug', 'INFO', 'run', '--device', 'auto', '--mode', 'eager', '--output_dir', './.images', './tests/config_static_sttr7_sgp4.json'])
     assert result.exit_code == 0
 
 
 def test_run_eager_yaml():
 
     runner = CliRunner()
-    result = runner.invoke(cli.main, ['--debug', 'INFO', 'run', '--device', '0', '--mode', 'eager', '--output_dir', './.images', './tests/config.yml'])
+    result = runner.invoke(cli.main, ['--debug', 'INFO', 'run', '--device', 'auto', '--mode', 'eager', '--output_dir', './.images', './tests/config.yml'])
     assert result.exit_code == 0

@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import statistics
 import subprocess
 import sys
@@ -29,17 +28,17 @@ def worker(args):
     sys.path.insert(0, str(Path(args.tree).resolve()))
     import logging
     import numpy as np
-    import tensorflow as tf
+    import torch
     import satsim
     import satsim.satsim as sim
     import satsim.image.epsf as epsf
     from satsim.image.psf import gen_gaussian
     from satsim.image.render import render_epsf
-    from satsim.util import configure_eager, MultithreadedTaskQueue
+    from satsim.util import MultithreadedTaskQueue
 
     logging.basicConfig(level=logging.ERROR)
-    configure_eager()
-    assert tf.config.get_visible_devices('GPU'), 'No GPU visible'
+    torch.use_deterministic_algorithms(os.environ.get("SATSIM_DETERMINISTIC") == "1")
+    assert torch.cuda.is_available(), 'No GPU visible'
     imported = time.perf_counter()
     root = Path(args.output)
     root.mkdir(parents=True, exist_ok=True)
@@ -50,7 +49,7 @@ def worker(args):
 
     def capture(*a, **kw):
         for frame in original_generator(*a, **kw):
-            assert 'GPU' in frame[4].device and 'GPU' in frame[5].device
+            assert frame[4].is_cuda and frame[5].is_cuda
             captured.append((frame[4], frame[5]))
             yield frame
 
@@ -66,27 +65,27 @@ def worker(args):
         epsf._accumulate_stars_cpu = reject_cpu
 
     queue = MultithreadedTaskQueue(num_threads=1)
-    with tf.device('/GPU:0'):
+    with torch.device('cuda:0'):
         psf = gen_gaussian(315, 315, 6.25)
         lut = epsf.build_epsf_lut(psf, OSF, KERNEL)
         # Synchronize CUDA initialization and optical table generation separately.
-        lut_hash = digest(lut.numpy())
+        lut_hash = digest(lut.numpy(force=True))
         scenes = {}
         for case, count, moving in CASES:
             rng = np.random.default_rng(445 + count)
             rows = rng.uniform(100, HEIGHT - 100, count)
             cols = rng.uniform(100, WIDTH - 100, count)
             magnitudes = rng.uniform(10, 17, count)
-            scenes[case] = (tf.constant(((rows + PAD + 0.5) * OSF - 0.5).astype('float32')),
-                            tf.constant(((cols + PAD + 0.5) * OSF - 0.5).astype('float32')),
-                            tf.constant((3 * 10 ** ((23.497 - magnitudes) / 2.5)).astype('float32')))
+            scenes[case] = (torch.as_tensor(((rows + PAD + 0.5) * OSF - 0.5).astype('float32')),
+                            torch.as_tensor(((cols + PAD + 0.5) * OSF - 0.5).astype('float32')),
+                            torch.as_tensor((3 * 10 ** ((23.497 - magnitudes) / 2.5)).astype('float32')))
     setup_done = time.perf_counter()
     print('RESULT ' + json.dumps(dict(ready=True, version=satsim.__version__,
           source=satsim.__file__, import_seconds=imported - started,
           gpu_setup_seconds=setup_done - imported, lut_sha256=lut_hash,
-          tf_version=tf.__version__, numpy_version=np.__version__,
-          tf_build=tf.sysconfig.get_build_info(),
-          deterministic=os.environ.get('TF_DETERMINISTIC_OPS', '0'))), flush=True)
+          torch_version=torch.__version__, numpy_version=np.__version__,
+          cuda=torch.version.cuda,
+          deterministic=os.environ.get('SATSIM_DETERMINISTIC', '0'))), flush=True)
 
     for line in sys.stdin:
         task = json.loads(line)
@@ -100,21 +99,22 @@ def worker(args):
         kind = task['kind']
         captured.clear()
         active_luts.clear()
-        tf.random.set_seed(42)
+        torch.manual_seed(42)
         np.random.seed(42)
-        tf.config.experimental.reset_memory_stats('GPU:0')
-        before_memory = tf.config.experimental.get_memory_info('GPU:0')['current']
+        torch.cuda.reset_peak_memory_stats()
+        before_memory = torch.cuda.memory_allocated()
         trace = task.get('trace')
         if trace:
-            tf.profiler.experimental.start(trace, options=tf.profiler.experimental.ProfilerOptions(
-                host_tracer_level=2, python_tracer_level=0, device_tracer_level=1))
+            Path(trace).mkdir(exist_ok=True, parents=True)
+            profiler = torch.profiler.profile()
+            profiler.start()
         stamp = time.perf_counter()
         if kind == 'stage':
-            with tf.device('/GPU:0'):
+            with torch.device('cuda:0'):
                 rows, cols, counts = scenes[case]
                 kwargs = {}
-                if task.get('force_tf'):
-                    kwargs['star_accumulator'] = 'tensorflow'
+                if task.get('force_torch'):
+                    kwargs['star_accumulator'] = 'torch'
                 result = render_epsf(
                     HEIGHT * OSF, WIDTH * OSF, (HEIGHT + 2 * PAD) * OSF, (WIDTH + 2 * PAD) * OSF,
                     PAD * OSF, PAD * OSF, OSF, lut,
@@ -124,8 +124,8 @@ def worker(args):
                     star_render_mode=mode, psf_os=psf,
                     epsf_crop={'mode': 'auto', 'noise_fraction': 0.1,
                                'sigma_pix': 10., 'sizes': [5, 9, 17]}, **kwargs)
-                assert 'GPU' in result[0].device and 'GPU' in result[1].device
-                float(tf.reduce_sum(result[0] + result[1]).numpy())
+                assert result[0].is_cuda and result[1].is_cuda
+                torch.cuda.synchronize()
                 captured.append(result[:2])
                 active_luts.append(lut)
             directory = None
@@ -135,7 +135,7 @@ def worker(args):
             config['sim']['star_render_mode'] = mode
             config['sim']['epsf']['$cache'] = str(root / 'cache' / args.label / case)
             directory = root / 'runs' / args.label / task['tag']
-            with tf.device('/GPU:0'):
+            with torch.device('cuda:0'):
                 sim.gen_images(config, eager=True, output_dir=str(directory.parent),
                                set_name=directory.name, queue=queue, output_debug=False)
             queue.waitUntilEmpty()
@@ -144,12 +144,13 @@ def worker(args):
             assert len(list((directory / 'Annotations').glob('*.json'))) == 3
         elapsed = time.perf_counter() - stamp
         if trace:
-            tf.profiler.experimental.stop()
-        memory = tf.config.experimental.get_memory_info('GPU:0')
+            profiler.stop()
+            profiler.export_chrome_trace(str(Path(trace) / 'trace.json'))
+        memory = dict(peak=torch.cuda.max_memory_allocated(), current=torch.cuda.memory_allocated())
         answer = dict(seconds=elapsed, memory_before=before_memory, memory=memory,
                       directory=str(directory) if directory else None,
-                      frames=len(captured), lut_sha256=digest(active_luts[-1].numpy()),
-                      cpu_accumulator_calls=0, host_load=os.getloadavg())
+                      frames=len(captured), lut_sha256=digest(active_luts[-1].numpy(force=True)),
+                      cpu_accumulator_calls=0, host_load=getattr(os, 'getloadavg', lambda: [])())
         if directory is not None:
             pixels = fits.getdata(next((directory / 'ImageFiles').glob('*.fits')))
             assert np.ptp(pixels) > 4, 'Invalid fixture: constant or saturated output'
@@ -159,7 +160,7 @@ def worker(args):
             prefix.parent.mkdir(parents=True, exist_ok=True)
             for index, (stars, targets) in enumerate(captured):
                 for name, image in [('stars', stars), ('targets', targets)]:
-                    array = image.numpy()
+                    array = image.numpy(force=True)
                     assert np.isfinite(array).all(), (case, name)
                     np.save(str(prefix) + f'_{index}_{name}.npy', array)
             answer['array_prefix'] = str(prefix)
@@ -207,8 +208,7 @@ class Worker:
     def __init__(self, script, tree, label, args):
         env = os.environ.copy()
         env.update(CUDA_VISIBLE_DEVICES=str(args.gpu), OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1',
-                   NUMBA_NUM_THREADS='1', TF_NUM_INTRAOP_THREADS='1', TF_NUM_INTEROP_THREADS='1',
-                   TF_CPP_MIN_LOG_LEVEL='2', TF_DETERMINISTIC_OPS='1' if args.deterministic else '0')
+                   NUMBA_NUM_THREADS='1', SATSIM_DETERMINISTIC='1' if args.deterministic else '0')
         if args.cupti_libdir:
             env['LD_LIBRARY_PATH'] = args.cupti_libdir + os.pathsep + env.get('LD_LIBRARY_PATH', '')
         self.error = open(Path(args.output) / f'{label}-stderr.log', 'w')
@@ -279,9 +279,9 @@ def main(args):
         # Separate auto-dispatch overhead from the shared rendering changes.
         result['dispatch'] = []
         for i in range(0 if args.extra_only else args.rounds):
-            for force_tf in ([False, True] if i % 2 == 0 else [True, False]):
-                record(dict(kind='stage', case='dense_moving', force_tf=force_tf,
-                            tag=f'dispatch_{i}_{force_tf}'), 'candidate', result['dispatch'])
+            for force_torch in ([False, True] if i % 2 == 0 else [True, False]):
+                record(dict(kind='stage', case='dense_moving', force_torch=force_torch,
+                            tag=f'dispatch_{i}_{force_torch}'), 'candidate', result['dispatch'])
         # The legacy shared trail computes a different image. Measure its cost separately.
         result['streak'] = []
         for i in range(0 if args.extra_only else args.rounds):
@@ -338,33 +338,21 @@ def image_metrics(actual, reference):
 
 
 def profile_summary(root):
-    from tensorflow.core.profiler.protobuf import xplane_pb2
     from collections import Counter
     summary = {}
     for version in ['baseline', 'candidate']:
         summary[version] = {}
         for kind in ['stage', 'collect']:
-            path = next((root / 'profiles' / version / kind).rglob('*.xplane.pb'))
-            space = xplane_pb2.XSpace()
-            space.ParseFromString(path.read_bytes())
-            copies = Counter()
-            for plane in space.planes:
-                for line in plane.lines:
-                    for event in line.events:
-                        name = plane.event_metadata[event.metadata_id].name
-                        if not name.startswith('Memcpy'):
-                            continue
-                        for stat in event.stats:
-                            if plane.stat_metadata[stat.metadata_id].name == 'memcpy_details':
-                                details = (plane.stat_metadata[stat.ref_value].name
-                                           if stat.HasField('ref_value') else stat.str_value)
-                                copies[(name, int(re.search(r'size:(\d+)', details)[1]))] += 1
+            path = root / 'profiles' / version / kind / 'trace.json'
+            events = json.loads(path.read_text(encoding='utf8'))['traceEvents']
+            copies = Counter((e['name'], int(e['args']['bytes'])) for e in events
+                             if e.get('cat') == 'gpu_memcpy' and 'bytes' in e.get('args', {}))
             summary[version][kind] = dict(
                 counts=[dict(kind=name, bytes=size, count=count) for (name, size), count in sorted(copies.items())],
                 totals={name: sum(size * count for (kind_name, size), count in copies.items() if kind_name == name)
                         for name in sorted(set(name for name, _ in copies))},
-                exported_device_timeline_events=sum(len(line.events) for plane in space.planes
-                                                    if plane.name.startswith('/device:') for line in plane.lines))
+                exported_device_timeline_events=sum(e.get('cat') in ('gpu_memcpy', 'gpu_memset', 'kernel')
+                                                    for e in events))
             assert copies, 'No CUDA memcpy records; check that CUPTI was loaded'
     return summary
 
@@ -492,8 +480,8 @@ def analyze(args):
             np.load(candidate['array_prefix'] + f'_{i}_stars.npy'),
             np.load(base['array_prefix'] + f'_{i}_stars.npy')) for i in range(base['frames'])]
         report[streak_key][key] = entry
-    report['dispatch'] = {mode: statistics.median(m['seconds'] for m in normal['dispatch'] if m['force_tf'] == forced)
-                          for mode, forced in [('auto', False), ('tensorflow', True)]}
+    report['dispatch'] = {mode: statistics.median(m['seconds'] for m in normal['dispatch'] if m['force_torch'] == forced)
+                          for mode, forced in [('auto', False), ('torch', True)]}
     report['source_sha256'] = {
         version: {str(p): hashlib.sha256((Path(tree) / p).read_bytes()).hexdigest()
                   for p in ['satsim/image/epsf.py', 'satsim/image/render.py', 'satsim/satsim.py']}

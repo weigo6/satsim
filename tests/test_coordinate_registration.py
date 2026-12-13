@@ -42,7 +42,7 @@ def _render_setup(osf, height=48, width=48):
     w_fpa_pad_os = (width + 2 * pad) * osf
     h_pad_os = pad * osf
     w_pad_os = pad * osf
-    psf_os = gen_gaussian(h_fpa_pad_os, w_fpa_pad_os, 1.5 * osf).numpy()
+    psf_os = gen_gaussian(h_fpa_pad_os, w_fpa_pad_os, 1.5 * osf).numpy(force=True)
     return (
         h_fpa_os,
         w_fpa_os,
@@ -61,7 +61,7 @@ def _render_target(mode, osf, row, col, point_rendering='bilinear', phase_oversa
     c_os = [detector_to_oversampled(col, osf)]
     source_args = (r_os, c_os, [1000.0], [], [], [], 0.0, 1.0, 1, 0.0, [0.0, 0.0])
     if mode == 'fft':
-        return render_full(*args, *source_args, render_separate=True, point_rendering=point_rendering)[1].numpy()
+        return render_full(*args, *source_args, render_separate=True, point_rendering=point_rendering)[1].numpy(force=True)
 
     epsf_lut = build_epsf_lut(
         args[7],
@@ -82,7 +82,7 @@ def _render_target(mode, osf, row, col, point_rendering='bilinear', phase_oversa
         render_separate=True,
         point_rendering=point_rendering,
         **psf_kwargs,
-    )[1].numpy()
+    )[1].numpy(force=True)
 
 
 @pytest.mark.parametrize('size', [47, 48])

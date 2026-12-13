@@ -1,6 +1,7 @@
 from __future__ import division, print_function, absolute_import
 
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 
 def add_photon_noise(fpa, samples=None):
@@ -28,14 +29,15 @@ def add_photon_noise(fpa, samples=None):
     Returns:
         A `Tensor`, the 2D tensor with photon noise applied.
     """
-    if samples is not None:
-        fpa64 = tf.cast(fpa, tf.float64)
-        fpa_tmp = tf.zeros_like(fpa64, dtype=tf.float64)
-        for i in range(samples):
-            fpa_tmp = fpa_tmp + tf.cast(tf.squeeze(tf.compat.v1.random.poisson(fpa64, [1])), tf.float64)
-        return tf.cast(fpa_tmp / samples, fpa.dtype)
-    else:
-        return tf.squeeze(tf.compat.v1.random.poisson(fpa, [1]))
+    fpa = tensor(fpa)
+    # Roundoff from FFTs can produce small negative intensities.
+    rate = fpa.clamp_min(0)
+    if samples is None:
+        return torch.poisson(rate)
+    if samples < 1:
+        raise ValueError('samples must be positive')
+    # The sum of independent Poisson samples is Poisson with the summed rate.
+    return (torch.poisson(rate.double() * samples) / samples).to(fpa.dtype)
 
 
 def add_read_noise(fpa, rn, en=0):
@@ -59,7 +61,8 @@ def add_read_noise(fpa, rn, en=0):
         A `Tensor`, the 2D tensor with read noise applied.
         A `Tensor`, the 2D tensor read noise.
     """
-    rn = tf.cast(rn, tf.float32)
-    en = tf.cast(en, tf.float32)
-    noise = tf.random.normal(tf.shape(fpa)) * tf.math.sqrt(rn * rn + en * en)
+    fpa = tensor(fpa)
+    rn = tensor(rn, torch.float32, device=fpa.device)
+    en = tensor(en, torch.float32, device=fpa.device)
+    noise = torch.randn_like(fpa, dtype=torch.float32) * torch.sqrt(rn.square() + en.square())
     return fpa + noise, noise

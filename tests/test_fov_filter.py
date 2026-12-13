@@ -3,11 +3,9 @@ import json
 
 from satsim.util.thread import MultithreadedTaskQueue
 from satsim import config, gen_images
-from satsim.util import configure_eager
 
 
 def _make_base_ssp():
-    configure_eager()
     ssp = config.load_json('./tests/config_site_tle_simple.json')
     # Minimal, noise-free, small FPA config; keep stars disabled
     ssp['fpa']['num_frames'] = 5

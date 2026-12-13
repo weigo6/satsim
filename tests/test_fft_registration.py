@@ -2,12 +2,12 @@
 import numpy as np
 import pytest
 from scipy import ndimage, signal
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 from satsim.image.epsf import build_epsf_lut
 from satsim.image.psf import gen_gaussian
 from satsim.math import fftconv2p
-from satsim.util import configure_eager
 from satsim.satsim import (
     _epsf_lut_cache_param, _gen_psf_shape, _load_epsf_lut_cache,
     _save_epsf_lut_cache, image_generator,
@@ -16,10 +16,9 @@ from satsim.satsim import (
 
 @pytest.fixture(params=['CPU:0', 'GPU:0'], ids=['cpu', 'gpu'])
 def device(request):
-    configure_eager()
-    if request.param.startswith('GPU') and not tf.config.get_visible_devices('GPU'):
+    if request.param.startswith('GPU') and not torch.cuda.device_count():
         pytest.skip('GPU required')
-    return '/' + request.param
+    return 'cuda:0' if request.param.startswith('GPU') else 'cpu'
 
 
 def _inputs(shape):
@@ -36,63 +35,60 @@ def _inputs(shape):
 @pytest.mark.parametrize('cached', [False, True], ids=['uncached', 'cached'])
 def test_real_fft_matches_direct_convolution_across_parities(device, shape, pad, cached):
     image, psf = _inputs(shape)
-    with tf.device(device):
-        kernel = tf.constant(psf)
+    with torch.device(device):
+        kernel = tensor(psf)
         if cached:
             # Reuse the same kernel tensor after populating its forward-FFT cache.
-            fftconv2p(tf.constant(image), kernel, pad=pad, cache_last_y=True)
+            fftconv2p(tensor(image), kernel, pad=pad, cache_last_y=True)
             image = np.roll(image, 1, axis=1)
-        result = fftconv2p(tf.constant(image), kernel, pad=pad, cache_last_y=cached)
+        result = fftconv2p(tensor(image), kernel, pad=pad, cache_last_y=cached)
 
     expected = signal.convolve2d(image.astype(np.float64), psf.astype(np.float64), mode='same')
-    assert device[1:] in result.device
+    assert torch.device(device) == result.device
     assert tuple(result.shape) == shape
-    np.testing.assert_allclose(result.numpy(), expected, rtol=1e-5, atol=1e-6)
-    np.testing.assert_allclose(result.numpy().sum(dtype=np.float64), expected.sum(), rtol=1e-5)
-    assert result.numpy().min() >= -1e-6
+    np.testing.assert_allclose(result.numpy(force=True), expected, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(result.numpy(force=True).sum(dtype=np.float64), expected.sum(), rtol=1e-5)
+    assert result.numpy(force=True).min() >= -1e-6
 
 
-@pytest.mark.parametrize('dtype', [tf.complex64, tf.complex128])
+@pytest.mark.parametrize('dtype', [torch.complex64, torch.complex128])
 @pytest.mark.parametrize('shape', [(57, 57), (58, 58)])
 def test_complex_fft_retains_direct_convolution_result(device, dtype, shape):
     image, psf = _inputs(shape)
-    with tf.device(device):
-        result = fftconv2p(tf.constant(image), tf.constant(psf), pad=4, dtype=dtype)
+    with torch.device(device):
+        result = fftconv2p(tensor(image), tensor(psf), pad=4, dtype=dtype)
     expected = signal.convolve2d(image.astype(np.float64), psf.astype(np.float64), mode='same')
-    np.testing.assert_allclose(result.numpy(), expected, rtol=1e-5, atol=2e-7)
+    np.testing.assert_allclose(result.numpy(force=True), expected, rtol=1e-5, atol=2e-7)
 
 
 @pytest.mark.parametrize('cached', [False, True], ids=['uncached', 'cached'])
-def test_real_fft_dynamic_graph_accepts_both_parities(device, cached):
-    @tf.function(input_signature=[tf.TensorSpec([None, None], tf.float32)] * 2)
+def test_real_fft_dynamic_shapes_accepts_both_parities(device, cached):
     def convolve(image, psf):
-        with tf.device(device):
+        with torch.device(device):
             return fftconv2p(image, psf, pad=4, cache_last_y=cached)
 
     for shape in [(57, 57), (58, 58), (58, 57)]:
         image, psf = _inputs(shape)
-        with tf.device(device):
-            result = convolve(tf.constant(image), tf.constant(psf))
+        with torch.device(device):
+            result = convolve(tensor(image), tensor(psf))
         expected = signal.convolve2d(image.astype(np.float64), psf.astype(np.float64), mode='same')
         assert tuple(result.shape) == shape
-        np.testing.assert_allclose(result.numpy(), expected, rtol=1e-5, atol=1e-6)
-    assert convolve.experimental_get_tracing_count() == 1
+        np.testing.assert_allclose(result.numpy(force=True), expected, rtol=1e-5, atol=1e-6)
 
 
-def test_legacy_complex_fallback_keeps_odd_width(device, monkeypatch):
-    monkeypatch.setattr(tf, '__version__', '1.12.0')
+def test_complex_fft_keeps_odd_width(device):
     image, psf = _inputs((57, 57))
-    with tf.device(device):
-        result = fftconv2p(tf.constant(image), tf.constant(psf), pad=4)
+    with torch.device(device):
+        result = fftconv2p(tensor(image), tensor(psf), pad=4, dtype=torch.complex64)
     expected = signal.convolve2d(image.astype(np.float64), psf.astype(np.float64), mode='same')
-    np.testing.assert_allclose(result.numpy(), expected, rtol=1e-5, atol=2e-7)
+    np.testing.assert_allclose(result.numpy(force=True), expected, rtol=1e-5, atol=2e-7)
 
 
 @pytest.mark.parametrize('support', [57, 58])
 def test_epsf_base_stamp_has_expected_registration(device, support):
-    with tf.device(device):
+    with torch.device(device):
         psf = gen_gaussian(support, support, 1.)
-        stamp = build_epsf_lut(psf, 1, 31)[0, 0].numpy()
+        stamp = build_epsf_lut(psf, 1, 31)[0, 0].numpy(force=True)
     # Even optical support retains its documented half-pixel offset; the
     # detector renderer compensates for it when positioning a source.
     center = 15. if support % 2 else 15.5
@@ -137,9 +133,9 @@ def _window_centroid(image, expected):
 @pytest.mark.parametrize('osf', [1, 2, 3])
 def test_rendered_stars_and_target_match_pixel_truth(device, tmp_path, mode, width, osf):
     config = _scene(tmp_path, mode, width, osf)
-    with tf.device(device):
-        frame = next(image_generator(config, output_dir=str(tmp_path), with_meta=True, num_sets=1))
-    stars, target, metadata = frame[4].numpy(), frame[5].numpy(), frame[12]
+    with torch.device(device):
+        frame = next(image_generator(config, device=device, output_dir=str(tmp_path), with_meta=True, num_sets=1))
+    stars, target, metadata = frame[4].numpy(force=True), frame[5].numpy(force=True), frame[12]
     midpoint = (float(metadata['t_start']) + float(metadata['t_end'])) / 2
     epoch_positions = np.column_stack([np.asarray(metadata['rr']), np.asarray(metadata['cc'])])
     expected = (epoch_positions + np.asarray(metadata['tran']) * midpoint + 0.5) / osf - 0.5 - 8
@@ -157,7 +153,7 @@ def test_rendered_stars_and_target_match_pixel_truth(device, tmp_path, mode, wid
         assert image.min() >= -image.max() * 5e-6
 
 
-@pytest.mark.parametrize('cache_version', [1, 2], ids=['old-registration', 'old-cpu-precision'])
+@pytest.mark.parametrize('cache_version', [1, 2, 3], ids=['old-registration', 'old-cpu-precision', 'old-backend'])
 def test_obsolete_epsf_cache_does_not_reuse_biased_lut(device, tmp_path, cache_version):
     config = _scene(tmp_path, 'epsf', 41, 1)
     config['sim']['epsf']['normalize'] = cache_version == 1
@@ -174,11 +170,11 @@ def test_obsolete_epsf_cache_does_not_reuse_biased_lut(device, tmp_path, cache_v
     else:
         obsolete[0, 0, 15, 15] = 1.001  # Legacy CPU FFT photometric error.
     _save_epsf_lut_cache(legacy, obsolete)
-    with tf.device(device):
-        frame = next(image_generator(config, output_dir=str(tmp_path), with_meta=True, num_sets=1))
-    assert np.isfinite(frame[5].numpy()).all()
-    np.testing.assert_allclose(frame[5].numpy().sum(), 1000., rtol=1e-5)
+    with torch.device(device):
+        frame = next(image_generator(config, device=device, output_dir=str(tmp_path), with_meta=True, num_sets=1))
+    assert np.isfinite(frame[5].numpy(force=True)).all()
+    np.testing.assert_allclose(frame[5].numpy(force=True).sum(), 1000., rtol=1e-5)
     expected = np.array([0.25 * 41 - 0.5, 0.75 * 41 - 0.5])
-    np.testing.assert_allclose(_window_centroid(frame[5].numpy(), expected), expected, atol=1e-4)
+    np.testing.assert_allclose(_window_centroid(frame[5].numpy(force=True), expected), expected, atol=1e-4)
     regenerated = _load_epsf_lut_cache(current)
     assert regenerated is not None and not np.array_equal(regenerated, obsolete)

@@ -4,8 +4,6 @@ import sys
 import os
 import logging
 import multiprocessing
-import math
-import numpy as np
 from satsim import __version__
 
 import click
@@ -35,18 +33,14 @@ def main(ctx, debug):
 
     logging.basicConfig(format='%(asctime)s %(name)-20s %(levelname)-8s %(message)s')
     if debug == 'OFF':
-        os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
         logging.getLogger().propagate = False
     elif debug == 'DEBUG':
-        os.environ['TF_CPP_MIN_LOG_LEVEL'] = '0'
         numba_logger = logging.getLogger('numba')
         numba_logger.setLevel(logging.WARNING)
         logging.getLogger().setLevel(logging.DEBUG)
     elif debug == 'INFO':
-        os.environ['TF_CPP_MIN_LOG_LEVEL'] = '1'
         logging.getLogger().setLevel(logging.INFO)
     elif debug == 'ERROR':
-        os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
         logging.getLogger().setLevel(logging.ERROR)
     else:
         logging.getLogger().setLevel(logging.WARNING)
@@ -66,27 +60,18 @@ def version(ctx):
 
 
 @main.command(help='Run simulation from configuration file (auto-detects passive RF, RADAR, or EO).')
-@click.option('-d', '--device', default='0', type=str, help='GPU device ids to utilize. example: 0,1,3,4')
+@click.option('-d', '--device', default='auto', type=str, help='auto, cpu, cuda:0 or comma-separated GPU indices')
 @click.option('-r', '--memory', default=None, type=int, help='GPU maximum memory limit in megabytes per process.')
-@click.option('-j', '--jobs', default=1, type=int, help='Allow N jobs at once per GPU device.')
-@click.option('-m', '--mode', default='eager', help='Mode to run Tensorflow backend. eager or dataset. (only eager is supported)')
+@click.option('-j', '--jobs', default=1, type=click.IntRange(min=1), help='Allow N jobs at once per GPU device.')
+@click.option('-m', '--mode', default='eager', help='Mode to run PyTorch backend. eager or dataset. (only eager is supported)')
 @click.option('-o', '--output_dir', default='./', help='Output directory to save files.')
 @click.option('-i', '--output_intermediate', is_flag=True, help='Output intermediate images as pickle files.')
 @click.argument('config_file', required=True)
 @click.pass_context
 def run(ctx, device, memory, jobs, mode, output_dir, config_file, output_intermediate):
 
-    # multiprocessing.set_start_method('spawn')
-
-    if device is not None:
-        device = [int(d) for d in device.split(',')]
-
-    total_jobs = jobs * len(device)
-
+    device = [d.strip() for d in device.split(',')]
     os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-
-    # if device is not None:
-    #     os.environ["CUDA_VISIBLE_DEVICES"] = str(device)
 
     from satsim import load_yaml, load_json, __version__
 
@@ -125,22 +110,25 @@ def run(ctx, device, memory, jobs, mode, output_dir, config_file, output_interme
         return 0
 
     # Otherwise, run EO/optical pipeline as before
-    logger.info('Running Tensorflow backend in {} mode.'.format(mode))
-    ssp['sim']['samples'] = math.ceil(ssp['sim']['samples'] / total_jobs)
-
-    if mode == 'eager':
-        logger.info('Running {} parallel jobs on GPUs {}, each with {} samples.'.format(total_jobs, device, ssp['sim']['samples']))
-        from satsim import gen_multi
-        if total_jobs > 1:
-            mp_dev = np.repeat(device, jobs)
-            mp_mem = np.repeat(memory, total_jobs)
-            args = [(ssp, True, output_dir, os.path.dirname(config_file), d, m, i, output_intermediate) for d, m, i in zip(mp_dev, mp_mem, range(total_jobs))]
-            pool = multiprocessing.Pool(processes=total_jobs)
-            pool.starmap(gen_multi, args)
-        else:
-            gen_multi(ssp, True, output_dir, os.path.dirname(config_file), device[0], memory, 0, output_intermediate)
+    logger.info('Running PyTorch backend in {} mode.'.format(mode))
+    if mode != 'eager':
+        raise click.ClickException('Only eager mode is supported.')
+    from satsim import gen_multi
+    samples = ssp['sim'].get('samples', 1)
+    if samples < 1:
+        raise click.ClickException('sim.samples must be positive.')
+    workers = (device * jobs)[:samples]
+    count, extra = divmod(samples, len(workers))
+    args = []
+    for i, selected in enumerate(workers):
+        sim = dict(ssp['sim'], samples=count + int(i < extra))
+        args.append((dict(ssp, sim=sim), True, output_dir, os.path.dirname(config_file),
+                     selected, memory, i, output_intermediate))
+    if len(args) == 1:
+        gen_multi(*args[0])
     else:
-        logger.error('Error: Unrecognized mode.')
+        with multiprocessing.get_context('spawn').Pool(processes=len(args)) as pool:
+            pool.starmap(gen_multi, args)
 
 
 if __name__ == "__main__":

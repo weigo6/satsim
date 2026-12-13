@@ -264,9 +264,9 @@ def test_save_fits(dtype='uint16', nptype=np.uint16):
 
     assert(os.path.exists(filename))
 
-    hdul = afits.open(filename)
-    hdulhdr = hdul[0].header
-    hduldata = hdul[0].data
+    with afits.open(filename, memmap=False) as hdul:
+        hdulhdr = hdul[0].header
+        hduldata = hdul[0].data
 
     # check a few headers
     assert(hduldata.dtype == np.dtype(nptype))

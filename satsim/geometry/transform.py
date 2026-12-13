@@ -1,6 +1,7 @@
 from __future__ import division, print_function, absolute_import
 
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 
 def rotate_and_translate(h_m1, w_m1, r, c, t, rotation, translation):
@@ -27,23 +28,10 @@ def rotate_and_translate(h_m1, w_m1, r, c, t, rotation, translation):
             rr: `list`, list of transformed row pixel locations
             cc: `list`, list of transformed col pixel locations
     """
+    r, c, t, rotation = [tensor(x, torch.float32) for x in (r, c, t, rotation)]
     angles = rotation * t
-    sina = tf.math.sin(angles)
-    cosa = tf.math.cos(angles)
-    # h = h - 1.0
-    # w = w - 1.0
-    # y_offset = (h - (sina * w + cosa * h)) * 0.5
-    # x_offset = (w - (cosa * w - sina * h)) * 0.5
-
-    # a0 =  cosa
-    # a1 =  sina
-    # a2 =  x_offset
-    # b0 =  sina
-    # b1 =  cosa
-    # b2 =  y_offset
-
-    # c = tf.to_float(c)
-    # r = tf.to_float(r)
+    sina = torch.sin(angles)
+    cosa = torch.cos(angles)
     rr = sina * c + cosa * r + (h_m1 - (sina * w_m1 + cosa * h_m1)) * 0.5 + translation[0] * t
     cc = cosa * c - sina * r + (w_m1 - (cosa * w_m1 - sina * h_m1)) * 0.5 + translation[1] * t
 
@@ -79,13 +67,13 @@ def apply_wrap_around(height, width, r, c, t_start, t_end, rotation, translation
             c: `Tensor`, new column positions with wrap around applied
             wrap_around: `Tensor`, new wrap around bounds
     """
-    h = tf.cast(height - 1, dtype=tf.float32)
-    w = tf.cast(width - 1, dtype=tf.float32)
-    r = tf.cast(r, dtype=tf.float32)
-    c = tf.cast(c, dtype=tf.float32)
+    h = tensor(height - 1, dtype=torch.float32)
+    w = tensor(width - 1, dtype=torch.float32)
+    r = tensor(r, dtype=torch.float32)
+    c = tensor(c, dtype=torch.float32)
 
     if wrap_around is not None:
-        wrap_around = tf.cast(wrap_around, dtype=tf.float32)
+        wrap_around = tensor(wrap_around, dtype=torch.float32)
         (r1, c1) = rotate_and_translate(h, w, 0, 0, t_start, rotation, translation)
 
         r2 = r1 - wrap_around[2][0]
@@ -93,16 +81,12 @@ def apply_wrap_around(height, width, r, c, t_start, t_end, rotation, translation
         rwrap = wrap_around[0] - r2
         cwrap = wrap_around[1] - c2
 
-        ri0 = tf.where(r < wrap_around[0][0])
-        ri1 = tf.where(r > wrap_around[0][1])
-        r = tf.tensor_scatter_nd_add(r, ri0, tf.constant(rwrap[1] - rwrap[0], shape=(ri0.shape[0],)))
-        r = tf.tensor_scatter_nd_add(r, ri1, tf.constant(rwrap[0] - rwrap[1], shape=(ri1.shape[0],)))
+        def wrap(x, bounds, shifted):
+            delta = shifted[1] - shifted[0]
+            return torch.where(x < bounds[0], x + delta, torch.where(x > bounds[1], x - delta, x))
+        r = wrap(r, wrap_around[0], rwrap)
+        c = wrap(c, wrap_around[1], cwrap)
 
-        ci0 = tf.where(c < wrap_around[1][0])
-        ci1 = tf.where(c > wrap_around[1][1])
-        c = tf.tensor_scatter_nd_add(c, ci0, tf.constant(cwrap[1] - cwrap[0], shape=(ci0.shape[0],)))
-        c = tf.tensor_scatter_nd_add(c, ci1, tf.constant(cwrap[0] - cwrap[1], shape=(ci1.shape[0],)))
-
-        wrap_around = [rwrap, cwrap, [tf.squeeze(r1), tf.squeeze(c1)]]
+        wrap_around = [rwrap, cwrap, [torch.squeeze(r1), torch.squeeze(c1)]]
 
     return r, c, wrap_around

@@ -4,8 +4,8 @@ import math
 import logging
 import warnings
 
-import tensorflow as tf
-import numpy as np
+import torch
+from satsim.util.system import tensor
 
 from satsim.math import fftconv2p
 from satsim.image.fpa import downsample, crop, add_counts, transform_and_add_counts, transform_and_fft
@@ -29,7 +29,7 @@ def _apply_psf_support_center_correction(position, offset=-0.5):
     odd support is already centered. Applying the correction at the deposit
     boundary makes both cases follow the canonical pixel-center convention.
     """
-    return tf.cast(position, tf.float32) + tf.cast(offset, tf.float32)
+    return tensor(position, torch.float32) + tensor(offset, torch.float32)
 
 
 def _psf_deposit_offset(psf_os, axis, default=-0.5, support_shape=None):
@@ -43,10 +43,7 @@ def _psf_deposit_offset(psf_os, axis, default=-0.5, support_shape=None):
     """
     if psf_os is not None:
         size = psf_os.shape[axis]
-        if size is not None:
-            return -0.5 if int(size) % 2 == 0 else 0.0
-        dynamic_size = tf.shape(psf_os)[axis]
-        return tf.where(tf.equal(tf.math.floormod(dynamic_size, 2), 0), -0.5, 0.0)
+        return -0.5 if int(size) % 2 == 0 else 0.0
     if support_shape is not None:
         return -0.5 if int(support_shape[axis]) % 2 == 0 else 0.0
     return default
@@ -105,33 +102,34 @@ def render_piecewise(h, w, h_sub, w_sub, h_pad_os, w_pad_os, s_osf, psf_os, r_ob
     star_render_mode = normalize_star_render_mode(star_render_mode)
 
     # calculate subsection render dimensions
-    h_fpa_os = tf.cast(h * s_osf, tf.int32)
-    w_fpa_os = tf.cast(w * s_osf, tf.int32)
-    h_sub_os = tf.cast(h_sub * s_osf, tf.int32)
-    w_sub_os = tf.cast(w_sub * s_osf, tf.int32)
-    h_sub_os_f32 = tf.cast(h_sub_os, tf.float32)
-    w_sub_os_f32 = tf.cast(w_sub_os, tf.float32)
-    h_sub_pad_os = tf.cast(h_sub_os + h_pad_os, tf.int32)
-    w_sub_pad_os = tf.cast(w_sub_os + w_pad_os, tf.int32)
-    h_pad_os_div2 = tf.cast(h_pad_os / 2, tf.int32)
-    w_pad_os_div2 = tf.cast(w_pad_os / 2, tf.int32)
+    r_obs_os, c_obs_os, r_stars_os, c_stars_os = [tensor(v, torch.float32) for v in (r_obs_os, c_obs_os, r_stars_os, c_stars_os)]
+    h_fpa_os = int(h * s_osf)
+    w_fpa_os = int(w * s_osf)
+    h_sub_os = int(h_sub * s_osf)
+    w_sub_os = int(w_sub * s_osf)
+    h_sub_os_f32 = tensor(h_sub_os, torch.float32)
+    w_sub_os_f32 = tensor(w_sub_os, torch.float32)
+    h_sub_pad_os = int(h_sub_os + h_pad_os)
+    w_sub_pad_os = int(w_sub_os + w_pad_os)
+    h_pad_os_div2 = int(h_pad_os / 2)
+    w_pad_os_div2 = int(w_pad_os / 2)
 
     # calculate the number of row and column divisions
     n_h_div = math.ceil(h_fpa_os / h_sub_os)
     n_w_div = math.ceil(w_fpa_os / w_sub_os)
 
-    # numpy arrays to hold piecewise renders #TODO convert to TensorFlow
-    fpa_conv_star = np.zeros((n_h_div, n_w_div, h_sub, w_sub))
-    fpa_conv_targ = np.zeros((n_h_div, n_w_div, h_sub, w_sub))
+    # Stitch tiles on the rendering device.
+    fpa_conv_star = torch.zeros((n_h_div, n_w_div, h_sub, w_sub))
+    fpa_conv_targ = torch.zeros((n_h_div, n_w_div, h_sub, w_sub))
 
     logger.debug('Rendering {}x{} divisions with {}x{} pixels.'.format(n_h_div, n_w_div, h_sub, w_sub))
 
-    # render #TODO convert to TensorFlow
+    # render
     for ir in range(n_h_div):
         logger.debug('Rendering row {} of {}.'.format(ir + 1, n_h_div))
-        ir_f32 = tf.cast(ir, tf.float32)
+        ir_f32 = tensor(ir, torch.float32)
         for ic in range(n_w_div):
-            ic_f32 = tf.cast(ic, tf.float32)
+            ic_f32 = tensor(ic, torch.float32)
             r_sub_os_start = ir_f32 * h_sub_os_f32
             c_sub_os_start = ic_f32 * w_sub_os_f32
 
@@ -146,16 +144,16 @@ def render_piecewise(h, w, h_sub, w_sub, h_pad_os, w_pad_os, s_osf, psf_os, r_ob
 
             fpa_conv_star[ir][ic], fpa_conv_targ[ir][ic], _, _, _ = render_full(h_sub_os, w_sub_os, h_sub_pad_os, w_sub_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_sub, c_obs_sub, pe_obs_sub, r_stars_sub, c_stars_sub, pe_stars_sub, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, star_render_mode=star_render_mode, point_rendering=point_rendering)
 
-    fpa_conv_star_stitch = tf.cast(fpa_conv_star, tf.float32)
-    fpa_conv_targ_stitch = tf.cast(fpa_conv_targ, tf.float32)
-    fpa_conv_star_stitch = tf.transpose(fpa_conv_star_stitch, perm=[0, 2, 1, 3])
-    fpa_conv_targ_stitch = tf.transpose(fpa_conv_targ_stitch, perm=[0, 2, 1, 3])
-    fpa_conv_star_stitch = tf.reshape(fpa_conv_star_stitch, (h_sub * n_h_div, w_sub * n_w_div))
-    fpa_conv_targ_stitch = tf.reshape(fpa_conv_targ_stitch, (h_sub * n_h_div, w_sub * n_w_div))
+    fpa_conv_star_stitch = tensor(fpa_conv_star, torch.float32)
+    fpa_conv_targ_stitch = tensor(fpa_conv_targ, torch.float32)
+    fpa_conv_star_stitch = torch.permute(fpa_conv_star_stitch, [0, 2, 1, 3])
+    fpa_conv_targ_stitch = torch.permute(fpa_conv_targ_stitch, [0, 2, 1, 3])
+    fpa_conv_star_stitch = torch.reshape(fpa_conv_star_stitch, (h_sub * n_h_div, w_sub * n_w_div))
+    fpa_conv_targ_stitch = torch.reshape(fpa_conv_targ_stitch, (h_sub * n_h_div, w_sub * n_w_div))
 
-    # crop #TODO convert to TensorFlow
-    fpa_conv_star = tf.cast(fpa_conv_star_stitch[0:h,0:w], tf.float32)
-    fpa_conv_targ = tf.cast(fpa_conv_targ_stitch[0:h,0:w], tf.float32)
+    # crop
+    fpa_conv_star = tensor(fpa_conv_star_stitch[0:h,0:w], torch.float32)
+    fpa_conv_targ = tensor(fpa_conv_targ_stitch[0:h,0:w], torch.float32)
 
     return fpa_conv_star, fpa_conv_targ, None, None, None
 
@@ -204,7 +202,7 @@ def render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w
     star_render_mode = normalize_star_render_mode(star_render_mode)
     if star_position_transform is not None:
         star_render_mode = 'transform'
-    fpa_os_w_stars = tf.zeros([h_fpa_pad_os, w_fpa_pad_os], tf.float32)
+    fpa_os_w_stars = torch.zeros([h_fpa_pad_os, w_fpa_pad_os], dtype=torch.float32)
     point_rendering = str(point_rendering).lower()
     if point_rendering not in ('floor', 'bilinear'):
         raise ValueError("point_rendering must be 'floor' or 'bilinear' for FFT rendering")
@@ -227,14 +225,14 @@ def render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w
         fpa_os_w_stars = transform_and_add_counts(fpa_os_w_stars, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, interpolation=point_rendering, position_offset=star_position_offset, position_transform=star_position_transform)
 
     # render modeled targets
-    fpa_os_w_targets = tf.zeros([h_fpa_pad_os, w_fpa_pad_os], tf.float32)
+    fpa_os_w_targets = torch.zeros([h_fpa_pad_os, w_fpa_pad_os], dtype=torch.float32)
     if obs_model is not None and len(obs_model) > 0:
         for om in obs_model:
-            fpa_os_w_targets = fpa_os_w_targets + tf.cast(om, tf.float32)
+            fpa_os_w_targets = fpa_os_w_targets + tensor(om, torch.float32)
 
         # mask stars (occultation)
-        condition = tf.math.greater(fpa_os_w_targets, tf.zeros_like(fpa_os_w_targets, tf.float32))
-        fpa_os_w_stars = tf.where(condition, tf.zeros_like(fpa_os_w_stars, tf.float32), fpa_os_w_stars)
+        condition = torch.greater(fpa_os_w_targets, torch.zeros_like(fpa_os_w_targets, dtype=torch.float32))
+        fpa_os_w_stars = torch.where(condition, torch.zeros_like(fpa_os_w_stars, dtype=torch.float32), fpa_os_w_stars)
 
     # render point source targets
     fpa_os_w_targets = add_counts(fpa_os_w_targets, r_obs_os, c_obs_os, pe_obs_os, h_pad_os_div2, w_pad_os_div2, interpolation=point_rendering)
@@ -253,7 +251,7 @@ def render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w
         fpa_conv_crop = crop(fpa_os_sum, h_pad_os_div2, w_pad_os_div2, h_fpa_os, w_fpa_os)
         fpa_conv_ds = downsample(fpa_conv_crop, s_osf, downsample_method)
 
-        return fpa_conv_ds, tf.zeros_like(fpa_conv_ds), fpa_os_w_targets, None, fpa_conv_crop
+        return fpa_conv_ds, torch.zeros_like(fpa_conv_ds), fpa_os_w_targets, None, fpa_conv_crop
 
     if render_separate:
 
@@ -273,7 +271,7 @@ def render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w
 
         # blur targets and stars together
         fpa_os_sum = fpa_os_w_stars + fpa_os_w_targets
-        if(tf.reduce_all(tf.equal(fpa_os_sum, 0))):
+        if not torch.any(fpa_os_sum):
             fpa_conv_os = fpa_os_sum
         else:
             fpa_conv_os = fftconv2p(fpa_os_sum, psf_os, pad=1)
@@ -281,7 +279,7 @@ def render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w
         fpa_conv_crop = crop(fpa_conv_os, h_pad_os_div2, w_pad_os_div2, h_fpa_os, w_fpa_os)
         fpa_conv_ds = downsample(fpa_conv_crop, s_osf, downsample_method)
 
-        return fpa_conv_ds, tf.zeros_like(fpa_conv_ds), fpa_os_w_targets, fpa_conv_os, fpa_conv_crop
+        return fpa_conv_ds, torch.zeros_like(fpa_conv_ds), fpa_os_w_targets, fpa_conv_os, fpa_conv_crop
 
 
 def render_epsf(
@@ -308,7 +306,7 @@ def render_epsf(
     ``star_accumulator`` is passed to ``transform_and_add_epsf`` as its
     ``accumulator``: ``'auto'`` sums stars with the compiled CPU kernel when
     the render is eager and every star tensor is on the CPU. Targets always
-    deposit through TensorFlow.
+    deposit through PyTorch.
 
     Pass the ``psf_os`` used to build ``epsf_lut``, or its known
     ``psf_support_shape`` ``(height, width)`` when the array itself is
@@ -370,30 +368,20 @@ def render_epsf(
     r_obs_os = _apply_psf_support_center_correction(r_obs_os, row_offset)
     c_obs_os = _apply_psf_support_center_correction(c_obs_os, col_offset)
 
-    s_osf_i = tf.cast(s_osf, tf.int32)
-    h_fpa_os_i = tf.cast(h_fpa_os, tf.int32)
-    w_fpa_os_i = tf.cast(w_fpa_os, tf.int32)
-    h_fpa_pad_os_i = tf.cast(h_fpa_pad_os, tf.int32)
-    w_fpa_pad_os_i = tf.cast(w_fpa_pad_os, tf.int32)
-    h_pad_os_div2_i = tf.cast(h_pad_os_div2, tf.int32)
-    w_pad_os_div2_i = tf.cast(w_pad_os_div2, tf.int32)
+    s_osf_i = int(s_osf)
+    h_fpa_os_i = int(h_fpa_os)
+    w_fpa_os_i = int(w_fpa_os)
+    h_fpa_pad_os_i = int(h_fpa_pad_os)
+    w_fpa_pad_os_i = int(w_fpa_pad_os)
+    h_pad_os_div2_i = int(h_pad_os_div2)
+    w_pad_os_div2_i = int(w_pad_os_div2)
 
-    with tf.control_dependencies([
-        tf.debugging.assert_equal(tf.math.floormod(h_fpa_os_i, s_osf_i), 0, message='h_fpa_os must be divisible by s_osf'),
-        tf.debugging.assert_equal(tf.math.floormod(w_fpa_os_i, s_osf_i), 0, message='w_fpa_os must be divisible by s_osf'),
-        tf.debugging.assert_equal(tf.math.floormod(h_fpa_pad_os_i, s_osf_i), 0, message='h_fpa_pad_os must be divisible by s_osf'),
-        tf.debugging.assert_equal(tf.math.floormod(w_fpa_pad_os_i, s_osf_i), 0, message='w_fpa_pad_os must be divisible by s_osf'),
-        tf.debugging.assert_equal(tf.math.floormod(h_pad_os_div2_i, s_osf_i), 0, message='h_pad_os_div2 must be divisible by s_osf'),
-        tf.debugging.assert_equal(tf.math.floormod(w_pad_os_div2_i, s_osf_i), 0, message='w_pad_os_div2 must be divisible by s_osf'),
-    ]):
-        h_det = h_fpa_os_i // s_osf_i
-        w_det = w_fpa_os_i // s_osf_i
-        h_pad_det = h_fpa_pad_os_i // s_osf_i
-        w_pad_det = w_fpa_pad_os_i // s_osf_i
-        h_pad_det_div2 = h_pad_os_div2_i // s_osf_i
-        w_pad_det_div2 = w_pad_os_div2_i // s_osf_i
+    dims = (h_fpa_os_i, w_fpa_os_i, h_fpa_pad_os_i, w_fpa_pad_os_i, h_pad_os_div2_i, w_pad_os_div2_i)
+    if any(d % s_osf_i for d in dims):
+        raise ValueError('detector dimensions and padding must be divisible by s_osf')
+    h_det, w_det, h_pad_det, w_pad_det, h_pad_det_div2, w_pad_det_div2 = (d // s_osf_i for d in dims)
 
-    fpa_star = tf.zeros([h_pad_det, w_pad_det], tf.float32)
+    fpa_star = torch.zeros([h_pad_det, w_pad_det], dtype=torch.float32)
     star_tiers = resolve_epsf_tiers(epsf_lut, epsf_crop)
     if epsf_metadata is not None and star_tiers is not None and star_position_transform is None:
         _, _, pe_deposited = filter_epsf_sources_in_bounds(
@@ -406,7 +394,7 @@ def render_epsf(
             star_rot_rate,
             star_tran_os,
             s_osf,
-            tf.shape(epsf_lut)[2],
+            epsf_lut.shape[2],
             position_offset_os=(row_offset, col_offset),
         )
         epsf_metadata.update(summarize_epsf_tiers(star_tiers, pe_deposited))
@@ -434,7 +422,7 @@ def render_epsf(
         accumulator=star_accumulator,
     )
 
-    fpa_targ = tf.zeros([h_pad_det, w_pad_det], tf.float32)
+    fpa_targ = torch.zeros([h_pad_det, w_pad_det], dtype=torch.float32)
     fpa_targ = add_epsf_counts(
         fpa_targ,
         r_obs_os,
@@ -456,4 +444,4 @@ def render_epsf(
         return fpa_conv_star, fpa_conv_targ, None, None, None
 
     combined = crop(fpa_star + fpa_targ, h_pad_det_div2, w_pad_det_div2, h_det, w_det)
-    return combined, tf.zeros_like(combined), None, None, None
+    return combined, torch.zeros_like(combined), None, None, None

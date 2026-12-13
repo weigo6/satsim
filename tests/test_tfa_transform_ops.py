@@ -17,7 +17,8 @@ import platform
 
 import pytest
 import numpy as np
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 from skimage import transform
 
@@ -25,50 +26,50 @@ from satsim.tfa.image import transform_ops
 from satsim.tfa.utils import test_utils
 
 _DTYPES = {
-    tf.dtypes.uint8,
-    tf.dtypes.int32,
-    tf.dtypes.int64,
-    tf.dtypes.float16,
-    tf.dtypes.float32,
-    tf.dtypes.float64,
+    torch.uint8,
+    torch.int32,
+    torch.int64,
+    torch.float16,
+    torch.float32,
+    torch.float64,
 }
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_compose(dtype):
-    image = tf.constant(
+    image = tensor(
         [[1, 1, 1, 0], [1, 0, 0, 0], [1, 1, 1, 0], [0, 0, 0, 0]], dtype=dtype
     )
     # Rotate counter-clockwise by pi / 2.
     rotation = transform_ops.angles_to_projective_transforms(np.pi / 2, 4, 4)
     # Translate right by 1 (the transformation matrix is always inverted,
     # hence the -1).
-    translation = tf.constant([1, 0, -1, 0, 1, 0, 0, 0], dtype=tf.dtypes.float32)
+    translation = tensor([1, 0, -1, 0, 1, 0, 0, 0], dtype=torch.float32)
     composed = transform_ops.compose_transforms([rotation, translation])
     image_transformed = transform_ops.transform(image, composed)
     np.testing.assert_equal(
         [[0, 0, 0, 0], [0, 1, 0, 1], [0, 1, 0, 1], [0, 1, 1, 1]],
-        image_transformed.numpy(),
+        image_transformed.numpy(force=True),
     )
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_extreme_projective_transform(dtype):
-    image = tf.constant(
+    image = tensor(
         [[1, 0, 1, 0], [0, 1, 0, 1], [1, 0, 1, 0], [0, 1, 0, 1]], dtype=dtype
     )
-    transformation = tf.constant([1, 0, 0, 0, 1, 0, -1, 0], tf.dtypes.float32)
+    transformation = tensor([1, 0, 0, 0, 1, 0, -1, 0], torch.float32)
     image_transformed = transform_ops.transform(image, transformation)
     np.testing.assert_equal(
         [[1, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0]],
-        image_transformed.numpy(),
+        image_transformed.numpy(force=True),
     )
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("fill_value", [0.0, 1.0])
 def test_transform_constant_fill_mode(dtype, fill_value):
-    image = tf.constant(
+    image = tensor(
         [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]], dtype=dtype
     )
     expected = np.asarray(
@@ -78,102 +79,93 @@ def test_transform_constant_fill_mode(dtype, fill_value):
             [fill_value, 8, 9, 10],
             [fill_value, 12, 13, 14],
         ],
-        dtype=dtype.as_numpy_dtype,
+        dtype=torch.empty((), dtype=dtype).numpy(force=True).dtype,
     )
     # Translate right by 1 (the transformation matrix is always inverted,
     # hence the -1).
-    translation = tf.constant([1, 0, -1, 0, 1, 0, 0, 0], dtype=tf.float32)
+    translation = tensor([1, 0, -1, 0, 1, 0, 0, 0], dtype=torch.float32)
     image_transformed = transform_ops.transform(
         image,
         translation,
         fill_mode="constant",
         fill_value=fill_value,
     )
-    np.testing.assert_equal(image_transformed.numpy(), expected)
+    np.testing.assert_equal(image_transformed.numpy(force=True), expected)
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_transform_reflect_fill_mode(dtype):
-    image = tf.constant(
+    image = tensor(
         [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]], dtype=dtype
     )
     expected = np.asarray(
         [[0, 0, 1, 2], [4, 4, 5, 6], [8, 8, 9, 10], [12, 12, 13, 14]],
-        dtype=dtype.as_numpy_dtype,
+        dtype=torch.empty((), dtype=dtype).numpy(force=True).dtype,
     )
     # Translate right by 1 (the transformation matrix is always inverted,
     # hence the -1).
-    translation = tf.constant([1, 0, -1, 0, 1, 0, 0, 0], dtype=tf.float32)
+    translation = tensor([1, 0, -1, 0, 1, 0, 0, 0], dtype=torch.float32)
     image_transformed = transform_ops.transform(image, translation, fill_mode="reflect")
-    np.testing.assert_equal(image_transformed.numpy(), expected)
+    np.testing.assert_equal(image_transformed.numpy(force=True), expected)
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_transform_wrap_fill_mode(dtype):
-    image = tf.constant(
+    image = tensor(
         [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]], dtype=dtype
     )
     expected = np.asarray(
         [[3, 0, 1, 2], [7, 4, 5, 6], [11, 8, 9, 10], [15, 12, 13, 14]],
-        dtype=dtype.as_numpy_dtype,
+        dtype=torch.empty((), dtype=dtype).numpy(force=True).dtype,
     )
     # Translate right by 1 (the transformation matrix is always inverted,
     # hence the -1).
-    translation = tf.constant([1, 0, -1, 0, 1, 0, 0, 0], dtype=tf.float32)
+    translation = tensor([1, 0, -1, 0, 1, 0, 0, 0], dtype=torch.float32)
     image_transformed = transform_ops.transform(image, translation, fill_mode="wrap")
-    np.testing.assert_equal(image_transformed.numpy(), expected)
+    np.testing.assert_equal(image_transformed.numpy(force=True), expected)
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_transform_nearest_fill_mode(dtype):
-    image = tf.constant(
+    image = tensor(
         [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]], dtype=dtype
     )
     expected = np.asarray(
         [[0, 0, 0, 1], [4, 4, 4, 5], [8, 8, 8, 9], [12, 12, 12, 13]],
-        dtype=dtype.as_numpy_dtype,
+        dtype=torch.empty((), dtype=dtype).numpy(force=True).dtype,
     )
     # Translate right by 2 (the transformation matrix is always inverted,
     # hence the -2).
-    translation = tf.constant([1, 0, -2, 0, 1, 0, 0, 0], dtype=tf.float32)
+    translation = tensor([1, 0, -2, 0, 1, 0, 0, 0], dtype=torch.float32)
     image_transformed = transform_ops.transform(image, translation, fill_mode="nearest")
-    np.testing.assert_equal(image_transformed.numpy(), expected)
+    np.testing.assert_equal(image_transformed.numpy(force=True), expected)
 
 
 def test_transform_static_output_shape():
-    image = tf.constant([[1.0, 2.0], [3.0, 4.0]])
+    image = tensor([[1.0, 2.0], [3.0, 4.0]])
     result = transform_ops.transform(
-        image, tf.random.uniform([8], -1, 1), output_shape=[3, 5]
+        image, torch.rand(8) * 2 - 1, output_shape=[3, 5]
     )
-    np.testing.assert_equal([3, 5], result.shape)
+    np.testing.assert_equal((3, 5), tuple(result.shape))
 
 
 def test_transform_unknown_shape():
-    fn = tf.function(transform_ops.transform).get_concrete_function(
-        tf.TensorSpec(shape=None, dtype=tf.float32), [1, 0, 0, 0, 1, 0, 0, 0]
-    )
+    fn = lambda image: transform_ops.transform(image, [1, 0, 0, 0, 1, 0, 0, 0])
     for shape in (2, 4), (2, 4, 3), (1, 2, 4, 3):
-        image = tf.ones(shape=shape)
-        np.testing.assert_equal(image.numpy(), fn(image).numpy())
+        image = torch.ones(size=shape)
+        np.testing.assert_equal(image.numpy(force=True), fn(image).numpy(force=True))
 
 
 def _test_grad(input_shape, output_shape=None):
-    image_size = tf.math.cumprod(input_shape)[-1]
-    image_size = tf.cast(image_size, tf.float32)
-    test_image = tf.reshape(tf.range(0, image_size, dtype=tf.float32), input_shape)
-    # Scale test image to range [0, 0.01]
-    test_image = (test_image / image_size) * 0.01
+    test_image = torch.rand(input_shape, dtype=torch.double, requires_grad=True)
 
     def transform_fn(x):
-        x.set_shape(input_shape)
         transform = transform_ops.angles_to_projective_transforms(np.pi / 2, 4, 4)
         return transform_ops.transform(
             images=x, transforms=transform, output_shape=output_shape
         )
 
-    theoretical, numerical = tf.test.compute_gradient(transform_fn, [test_image])
-
-    np.testing.assert_almost_equal(theoretical[0], numerical[0], decimal=6)
+    assert torch.autograd.gradcheck(transform_fn, (test_image,))
 
 
 def test_grad():
@@ -183,17 +175,17 @@ def test_grad():
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_transform_data_types(dtype):
-    image = tf.constant([[1, 2], [3, 4]], dtype=dtype)
+    image = tensor([[1, 2], [3, 4]], dtype=dtype)
     np.testing.assert_equal(
-        np.array([[4, 4], [4, 4]]).astype(dtype.as_numpy_dtype),
-        transform_ops.transform(image, [1] * 8),
+        np.array([[4, 4], [4, 4]]).astype(torch.empty((), dtype=dtype).numpy(force=True).dtype),
+        transform_ops.transform(image, [1] * 8).numpy(force=True),
     )
 
 
 def test_transform_eager():
-    image = tf.constant([[1.0, 2.0], [3.0, 4.0]])
+    image = tensor([[1.0, 2.0], [3.0, 4.0]])
     np.testing.assert_equal(
-        np.array([[4, 4], [4, 4]]), transform_ops.transform(image, [1] * 8)
+        np.array([[4, 4], [4, 4]]), transform_ops.transform(image, [1] * 8).numpy(force=True)
     )
 
 
@@ -201,18 +193,18 @@ def test_transform_eager():
 def test_zeros(dtype):
     for shape in [(5, 5), (24, 24), (2, 24, 24, 3)]:
         for angle in [0, 1, np.pi / 2.0]:
-            image = tf.zeros(shape, dtype)
+            image = torch.zeros(shape, dtype=dtype)
             np.testing.assert_equal(
-                transform_ops.rotate(image, angle),
-                np.zeros(shape, dtype.as_numpy_dtype),
+                transform_ops.rotate(image, angle).numpy(force=True),
+                np.zeros(shape, torch.empty((), dtype=dtype).numpy(force=True).dtype),
             )
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_rotate_even(dtype):
-    image = tf.reshape(tf.cast(tf.range(36), dtype), (6, 6))
-    image_rep = tf.tile(image[None, :, :, None], [3, 1, 1, 1])
-    angles = tf.constant([0.0, np.pi / 4.0, np.pi / 2.0], tf.float32)
+    image = torch.reshape(tensor(torch.arange(36), dtype), (6, 6))
+    image_rep = torch.tile(image[None, :, :, None], [3, 1, 1, 1])
+    angles = tensor([0.0, np.pi / 4.0, np.pi / 2.0], torch.float32)
     image_rotated = transform_ops.rotate(image_rep, angles)
     expected = [
         [
@@ -241,7 +233,7 @@ def test_rotate_even(dtype):
         ],
     ]
     if platform.machine() == 'x86_64':
-        actual = image_rotated.numpy()[:, :, :, 0]
+        actual = image_rotated.numpy(force=True)[:, :, :, 0]
         try:
             np.testing.assert_equal(actual, expected)
         except AssertionError:
@@ -250,7 +242,7 @@ def test_rotate_even(dtype):
             np.testing.assert_equal(actual, expected)
     else:
         np.testing.assert_equal(
-            image_rotated.numpy()[:, :, :, 0],
+            image_rotated.numpy(force=True)[:, :, :, 0],
             [
                 [
                     [0, 1, 2, 3, 4, 5],
@@ -282,12 +274,12 @@ def test_rotate_even(dtype):
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_rotate_odd(dtype):
-    image = tf.reshape(tf.cast(tf.range(25), dtype), (5, 5))
-    image_rep = tf.tile(image[None, :, :, None], [3, 1, 1, 1])
-    angles = tf.constant([np.pi / 4.0, 1.0, -np.pi / 2.0], tf.float32)
+    image = torch.reshape(tensor(torch.arange(25), dtype), (5, 5))
+    image_rep = torch.tile(image[None, :, :, None], [3, 1, 1, 1])
+    angles = tensor([np.pi / 4.0, 1.0, -np.pi / 2.0], torch.float32)
     image_rotated = transform_ops.rotate(image_rep, angles)
     np.testing.assert_equal(
-        image_rotated.numpy()[:, :, :, 0],
+        image_rotated.numpy(force=True)[:, :, :, 0],
         [
             [
                 [0, 3, 8, 9, 0],
@@ -316,24 +308,24 @@ def test_rotate_odd(dtype):
 
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_compose_rotate(dtype):
-    image = tf.constant(
+    image = tensor(
         [[1, 1, 1, 0], [1, 0, 0, 0], [1, 1, 1, 0], [0, 0, 0, 0]], dtype=dtype
     )
     # Rotate counter-clockwise by pi / 2.
     rotation = transform_ops.angles_to_projective_transforms(np.pi / 2, 4, 4)
     # Translate right by 1 (the transformation matrix is always inverted,
     # hence the -1).
-    translation = tf.constant([1, 0, -1, 0, 1, 0, 0, 0], dtype=tf.float32)
+    translation = tensor([1, 0, -1, 0, 1, 0, 0, 0], dtype=torch.float32)
     composed = transform_ops.compose_transforms([rotation, translation])
     image_transformed = transform_ops.transform(image, composed)
     np.testing.assert_equal(
-        image_transformed.numpy(),
+        image_transformed.numpy(force=True),
         [[0, 0, 0, 0], [0, 1, 0, 1], [0, 1, 0, 1], [0, 1, 1, 1]],
     )
 
 
 def test_bilinear():
-    image = tf.constant(
+    image = tensor(
         [
             [0, 0, 0, 0, 0],
             [0, 1, 1, 1, 0],
@@ -341,7 +333,7 @@ def test_bilinear():
             [0, 1, 1, 1, 0],
             [0, 0, 0, 0, 0],
         ],
-        tf.float32,
+        torch.float32,
     )
     # The following result matches:
     # >>> scipy.ndimage.rotate(image, 45, order=1, reshape=False)
@@ -349,7 +341,7 @@ def test_bilinear():
     # interpolation.
     transformed = transform_ops.rotate(image, np.pi / 4.0, interpolation="BILINEAR")
     np.testing.assert_allclose(
-        transformed.numpy(),
+        transformed.numpy(force=True),
         [
             [0.000, 0.000, 0.343, 0.000, 0.000],
             [0.000, 0.586, 0.914, 0.586, 0.000],
@@ -361,7 +353,7 @@ def test_bilinear():
     )
     transformed = transform_ops.rotate(image, np.pi / 4.0, interpolation="NEAREST")
     np.testing.assert_allclose(
-        transformed.numpy(),
+        transformed.numpy(force=True),
         [
             [0, 0, 1, 0, 0],
             [0, 1, 1, 1, 0],
@@ -373,7 +365,7 @@ def test_bilinear():
 
 
 def test_bilinear_uint8():
-    image = tf.constant(
+    image = tensor(
         np.asarray(
             [
                 [0.0, 0.0, 0.0, 0.0, 0.0],
@@ -384,12 +376,12 @@ def test_bilinear_uint8():
             ],
             np.uint8,
         ),
-        tf.uint8,
+        torch.uint8,
     )
     # == np.rint((expected image above) * 255)
     transformed = transform_ops.rotate(image, np.pi / 4.0, interpolation="BILINEAR")
     np.testing.assert_equal(
-        transformed.numpy(),
+        transformed.numpy(force=True),
         [
             [0.0, 0.0, 87.0, 0.0, 0.0],
             [0.0, 149, 233, 149, 0.0],
@@ -401,36 +393,34 @@ def test_bilinear_uint8():
 
 
 def test_rotate_static_shape():
-    image = tf.linalg.diag([1.0, 2.0, 3.0])
+    image = torch.diag(torch.tensor([1., 2., 3.]))
     result = transform_ops.rotate(
-        image, tf.random.uniform((), -1, 1), interpolation="BILINEAR"
+        image, torch.rand(()) * 2 - 1, interpolation="BILINEAR"
     )
-    np.testing.assert_equal(image.get_shape(), result.get_shape())
+    np.testing.assert_equal(image.shape, result.shape)
 
 
 def test_unknown_shape():
-    fn = tf.function(transform_ops.rotate).get_concrete_function(
-        tf.TensorSpec(shape=None, dtype=tf.float32), 0
-    )
+    fn = lambda image: transform_ops.rotate(image, 0.)
     for shape in (2, 4), (2, 4, 3), (1, 2, 4, 3):
-        image = tf.ones(shape=shape)
-        np.testing.assert_equal(image.numpy(), fn(image).numpy())
+        image = torch.ones(size=shape)
+        np.testing.assert_equal(image.numpy(force=True), fn(image).numpy(force=True))
 
 
-@pytest.mark.parametrize("dtype", _DTYPES - {tf.dtypes.float16})
+@pytest.mark.parametrize("dtype", _DTYPES - {torch.float16})
 def test_shear_x(dtype):
     image = np.random.randint(low=0, high=255, size=(4, 4, 3)).astype(
-        dtype.as_numpy_dtype
+        torch.empty((), dtype=dtype).numpy(force=True).dtype
     )
-    color = tf.constant([255, 0, 255], tf.int32)
-    level = tf.random.uniform(shape=(), minval=0, maxval=1)
+    color = tensor([255, 0, 255], torch.int32)
+    level = torch.rand(())
 
-    tf_image = tf.constant(image)
+    tf_image = tensor(image)
     sheared_img = transform_ops.shear_x(tf_image, level, replace=color)
     transform_matrix = transform.AffineTransform(
-        np.array([[1, level.numpy(), 0], [0, 1, 0], [0, 0, 1]])
+        np.array([[1, level.numpy(force=True), 0], [0, 1, 0], [0, 0, 1]])
     )
-    if dtype == tf.uint8:
+    if dtype == torch.uint8:
         # uint8 can't represent cval=-1, so we use int32 instead
         image = image.astype(np.int32)
     expected_img = transform.warp(
@@ -440,23 +430,23 @@ def test_shear_x(dtype):
     mask = np.where(expected_img == -1)
     expected_img[mask[0], mask[1], :] = color
 
-    np.testing.assert_equal(sheared_img.numpy(), expected_img)
+    np.testing.assert_equal(sheared_img.numpy(force=True), expected_img)
 
 
-@pytest.mark.parametrize("dtype", _DTYPES - {tf.dtypes.float16})
+@pytest.mark.parametrize("dtype", _DTYPES - {torch.float16})
 def test_shear_y(dtype):
     image = np.random.randint(low=0, high=255, size=(4, 4, 3)).astype(
-        dtype.as_numpy_dtype
+        torch.empty((), dtype=dtype).numpy(force=True).dtype
     )
-    color = tf.constant([255, 0, 255], tf.int32)
-    level = tf.random.uniform(shape=(), minval=0, maxval=1)
+    color = tensor([255, 0, 255], torch.int32)
+    level = torch.rand(())
 
-    tf_image = tf.constant(image)
+    tf_image = tensor(image)
     sheared_img = transform_ops.shear_y(image=tf_image, level=level, replace=color)
     transform_matrix = transform.AffineTransform(
-        np.array([[1, 0, 0], [level.numpy(), 1, 0], [0, 0, 1]])
+        np.array([[1, 0, 0], [level.numpy(force=True), 1, 0], [0, 0, 1]])
     )
-    if dtype == tf.uint8:
+    if dtype == torch.uint8:
         # uint8 can't represent cval=-1, so we use int32 instead
         image = image.astype(np.int32)
     expected_img = transform.warp(
@@ -466,4 +456,4 @@ def test_shear_y(dtype):
     mask = np.where(expected_img == -1)
     expected_img[mask[0], mask[1], :] = color
 
-    test_utils.assert_allclose_according_to_type(sheared_img.numpy(), expected_img)
+    test_utils.assert_allclose_according_to_type(sheared_img.numpy(force=True), expected_img)

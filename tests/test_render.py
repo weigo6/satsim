@@ -1,10 +1,9 @@
 """Tests for `render` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import numpy as np
 import pytest
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 from satsim.image.render import render_full, render_piecewise, render_epsf
 from satsim.image.epsf import build_epsf_lut
@@ -34,7 +33,7 @@ def _render_setup(osf=3):
     w_fpa_pad_os = (w + 2 * pad) * osf
     h_pad_os_div2 = pad * osf
     w_pad_os_div2 = pad * osf
-    psf_os = gen_gaussian(h_fpa_pad_os, w_fpa_pad_os, 1.5 * osf).numpy()
+    psf_os = gen_gaussian(h_fpa_pad_os, w_fpa_pad_os, 1.5 * osf).numpy(force=True)
     return (
         h_fpa_os,
         w_fpa_os,
@@ -196,32 +195,32 @@ def test_render_full():
     obs_model = None
     star_render_mode = 'transform'
     img = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
-    np.testing.assert_almost_equal(tf.reduce_sum(img[0]), 1500, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(img[0]), 1500, decimal=3)
 
     render_separate = True
     obs_model = None
     star_render_mode = 'transform'
     img = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, None, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
-    np.testing.assert_almost_equal(tf.reduce_sum(img[0]), 1500, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(img[0]), 1500, decimal=3)
 
     render_separate = True
     obs_model = None
     star_render_mode = 'streak'
     img = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
-    np.testing.assert_almost_equal(tf.reduce_sum(img[0]), 1500, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(img[0]), 1500, decimal=3)
 
     render_separate = False
     obs_model = None
     star_render_mode = 'transform'
     img = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
 
-    np.testing.assert_almost_equal(tf.reduce_sum(img[0]), 1500, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(img[0]), 1500, decimal=3)
 
     render_separate = False
     obs_model = None
     star_render_mode = 'transform'
     img = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
-    np.testing.assert_almost_equal(tf.reduce_sum(img[0]), 1500, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(img[0]), 1500, decimal=3)
 
     # test obs_model with occulation
     render_separate = False
@@ -231,7 +230,7 @@ def test_render_full():
     ]
     star_render_mode = 'transform'
     img = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
-    np.testing.assert_almost_equal(tf.reduce_sum(img[0]), 10.0 * 10.0 * 3.0, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(img[0]), 10.0 * 10.0 * 3.0, decimal=3)
 
     # test obs_model non-occulation
     render_separate = False
@@ -242,14 +241,14 @@ def test_render_full():
     ]
     star_render_mode = 'transform'
     img = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
-    np.testing.assert_almost_equal(tf.reduce_sum(img[0]), 1500 + 5.0 * 4.0, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(img[0]), 1500 + 5.0 * 4.0, decimal=3)
 
 
 def test_render_full_defaults_to_bilinear_point_rendering():
 
-    default_img = _render_target(20.25, 21.75)[1].numpy()
-    bilinear_img = _render_target(20.25, 21.75, point_rendering='bilinear')[1].numpy()
-    floor_img = _render_target(20.25, 21.75, point_rendering='floor')[1].numpy()
+    default_img = _render_target(20.25, 21.75)[1].numpy(force=True)
+    bilinear_img = _render_target(20.25, 21.75, point_rendering='bilinear')[1].numpy(force=True)
+    floor_img = _render_target(20.25, 21.75, point_rendering='floor')[1].numpy(force=True)
 
     np.testing.assert_allclose(default_img, bilinear_img)
     assert(not np.allclose(default_img, floor_img))
@@ -266,8 +265,8 @@ def test_render_full_bilinear_no_psf_preserves_oversampled_truth_and_flux():
     w_pad_os_div2 = args[5]
 
     img = _render_target(row, col, pe=pe, psf=False)
-    fpa_targ = img[2].numpy()
-    detector_targ = img[1].numpy()
+    fpa_targ = img[2].numpy(force=True)
+    detector_targ = img[1].numpy(force=True)
 
     np.testing.assert_allclose(np.sum(fpa_targ), pe, atol=1e-5)
     np.testing.assert_allclose(np.sum(detector_targ), pe, atol=1e-5)
@@ -286,8 +285,8 @@ def test_render_full_bilinear_point_rendering_matches_subpixel_target_centroid()
     r_true = 20.25
     c_true = 21.75
 
-    floor_img = _render_target(r_true, c_true, point_rendering='floor')[1].numpy()
-    bilinear_img = _render_target(r_true, c_true, point_rendering='bilinear')[1].numpy()
+    floor_img = _render_target(r_true, c_true, point_rendering='floor')[1].numpy(force=True)
+    bilinear_img = _render_target(r_true, c_true, point_rendering='bilinear')[1].numpy(force=True)
 
     floor_centroid = _centroid(floor_img)
     bilinear_centroid = _centroid(bilinear_img)
@@ -303,7 +302,7 @@ def test_render_full_bilinear_target_centroid_and_photometry_are_phase_stable():
     for row_phase, col_phase in [(0.10, 0.20), (0.25, 0.75), (0.50, 0.50), (0.73, 0.37), (0.90, 0.88)]:
         row = 20 + row_phase
         col = 21 + col_phase
-        target = _render_target(row, col, pe=pe, point_rendering='bilinear')[1].numpy()
+        target = _render_target(row, col, pe=pe, point_rendering='bilinear')[1].numpy(force=True)
 
         np.testing.assert_allclose(np.sum(target), pe, atol=1e-3)
         np.testing.assert_allclose(_centroid(target), [row, col], atol=0.02)
@@ -314,7 +313,7 @@ def test_render_full_bilinear_point_rendering_matches_subpixel_star_centroid():
     r_true = 20.25
     c_true = 21.75
 
-    bilinear_img = _render_star(r_true, c_true)[0].numpy()
+    bilinear_img = _render_star(r_true, c_true)[0].numpy(force=True)
 
     np.testing.assert_allclose(_centroid(bilinear_img), [r_true, c_true], atol=0.02)
 
@@ -326,7 +325,7 @@ def test_render_full_bilinear_star_centroid_and_photometry_are_phase_stable():
         for row_phase, col_phase in [(0.10, 0.20), (0.25, 0.75), (0.50, 0.50), (0.73, 0.37)]:
             row = 20 + row_phase
             col = 21 + col_phase
-            star = _render_star(row, col, pe=pe, star_render_mode=star_render_mode)[0].numpy()
+            star = _render_star(row, col, pe=pe, star_render_mode=star_render_mode)[0].numpy(force=True)
 
             np.testing.assert_allclose(np.sum(star), pe, atol=1e-3)
             np.testing.assert_allclose(_centroid(star), [row, col], atol=0.02)
@@ -365,7 +364,7 @@ def test_render_epsf_matches_fft_delta_psf_for_all_integer_phases():
                 [0.0, 0.0],
                 render_separate=True,
                 point_rendering='floor',
-            )[1].numpy()
+            )[1].numpy(force=True)
 
             epsf = render_epsf(
                 args[0],
@@ -389,7 +388,7 @@ def test_render_epsf_matches_fft_delta_psf_for_all_integer_phases():
                 [0.0, 0.0],
                 render_separate=True,
                 point_rendering='floor',
-            )[1].numpy()
+            )[1].numpy(force=True)
 
             np.testing.assert_allclose(epsf, full, atol=1e-4)
 
@@ -399,8 +398,8 @@ def test_render_epsf_matches_fft_gaussian_with_even_psf_support():
     for row_phase, col_phase in [(0.10, 0.20), (0.25, 0.75), (0.50, 0.50), (0.73, 0.37)]:
         row = 20 + row_phase
         col = 21 + col_phase
-        full = _render_target(row, col, pe=pe, point_rendering='bilinear')[1].numpy()
-        epsf = _render_epsf_target(row, col, pe=pe, point_rendering='bilinear', kernel_size=31)[1].numpy()
+        full = _render_target(row, col, pe=pe, point_rendering='bilinear')[1].numpy(force=True)
+        epsf = _render_epsf_target(row, col, pe=pe, point_rendering='bilinear', kernel_size=31)[1].numpy(force=True)
 
         np.testing.assert_allclose(epsf, full, atol=1e-4)
         np.testing.assert_allclose(_centroid(epsf), _centroid(full), atol=1e-5)
@@ -412,7 +411,7 @@ def test_render_epsf_default_does_not_renormalize_cropped_kernel_photometry():
     pe = 1000.0
     row = 20.0
     col = 21.0
-    broad_psf = gen_gaussian(args[2], args[3], 8.0 * osf).numpy()
+    broad_psf = gen_gaussian(args[2], args[3], 8.0 * osf).numpy(force=True)
     default_lut = build_epsf_lut(broad_psf, osf, 5)
     normalized_lut = build_epsf_lut(broad_psf, osf, 5, normalize=True)
 
@@ -439,8 +438,8 @@ def test_render_epsf_default_does_not_renormalize_cropped_kernel_photometry():
         [0.0, 0.0],
     )
 
-    default = render_epsf(*render_args, default_lut, *source_args, render_separate=True)[1].numpy()
-    normalized = render_epsf(*render_args, normalized_lut, *source_args, render_separate=True)[1].numpy()
+    default = render_epsf(*render_args, default_lut, *source_args, render_separate=True)[1].numpy(force=True)
+    normalized = render_epsf(*render_args, normalized_lut, *source_args, render_separate=True)[1].numpy(force=True)
 
     assert(np.sum(default) < 0.95 * pe)
     np.testing.assert_allclose(np.sum(normalized), pe, atol=1e-3)
@@ -451,7 +450,7 @@ def test_render_epsf_bilinear_target_centroid_and_photometry_are_phase_stable():
     for row_phase, col_phase in [(0.10, 0.20), (0.25, 0.75), (0.50, 0.50), (0.73, 0.37)]:
         row = 20 + row_phase
         col = 21 + col_phase
-        target = _render_epsf_target(row, col, pe=pe)[1].numpy()
+        target = _render_epsf_target(row, col, pe=pe)[1].numpy(force=True)
 
         np.testing.assert_allclose(np.sum(target), pe, atol=1e-3)
         np.testing.assert_allclose(_centroid(target), [row, col], atol=0.03)
@@ -472,7 +471,7 @@ def test_render_epsf_phase_nearest_target_centroid_within_quantization_bound():
             pe=pe,
             point_rendering='phase_nearest',
             phase_oversample=phase_oversample,
-        )[1].numpy()
+        )[1].numpy(force=True)
 
         np.testing.assert_allclose(np.sum(target), pe, atol=1e-3)
         np.testing.assert_allclose(_centroid(target), [row, col], atol=bound + 0.01)
@@ -508,7 +507,7 @@ def test_render_epsf_bilinear_star_centroid_and_photometry_are_phase_stable():
             0.0,
             [0.0, 0.0],
             render_separate=True,
-        )[0].numpy()
+        )[0].numpy(force=True)
 
         np.testing.assert_allclose(np.sum(star), pe, atol=1e-3)
         np.testing.assert_allclose(_centroid(star), [row, col], atol=0.03)
@@ -544,7 +543,7 @@ def test_render_epsf_tiered_bright_star_matches_full_kernel():
         [0.0, 0.0],
     )
 
-    expected = render_epsf(*common, render_separate=True)[0].numpy()
+    expected = render_epsf(*common, render_separate=True)[0].numpy(force=True)
     metadata = {}
     actual = render_epsf(
         *common,
@@ -555,7 +554,7 @@ def test_render_epsf_tiered_bright_star_matches_full_kernel():
             'kernel_size': 5,
         },
         epsf_metadata=metadata,
-    )[0].numpy()
+    )[0].numpy(force=True)
 
     np.testing.assert_allclose(actual, expected, atol=1e-5)
     assert(metadata['source_count'] == 1)
@@ -594,7 +593,7 @@ def test_render_epsf_tiered_crop_applies_to_stars_not_targets():
         [0.0, 0.0],
     )
 
-    expected = render_epsf(*common, render_separate=True)[1].numpy()
+    expected = render_epsf(*common, render_separate=True)[1].numpy(force=True)
     actual = render_epsf(
         *common,
         render_separate=True,
@@ -603,7 +602,7 @@ def test_render_epsf_tiered_crop_applies_to_stars_not_targets():
             'threshold_pe': 1e9,
             'kernel_size': 5,
         },
-    )[1].numpy()
+    )[1].numpy(force=True)
 
     np.testing.assert_allclose(actual, expected, atol=1e-5)
 
@@ -638,14 +637,14 @@ def test_render_epsf_crop_off_matches_absent_crop():
         [0.0, 0.0],
     )
 
-    expected = render_epsf(*common, render_separate=True)[0].numpy()
+    expected = render_epsf(*common, render_separate=True)[0].numpy(force=True)
     metadata = {}
     actual = render_epsf(
         *common,
         render_separate=True,
         epsf_crop={'mode': 'off'},
         epsf_metadata=metadata,
-    )[0].numpy()
+    )[0].numpy(force=True)
 
     np.testing.assert_allclose(actual, expected, atol=1e-5)
     assert(metadata == {})
@@ -734,9 +733,9 @@ def test_render_epsf_stars_match_float64_reference(star_render_mode, rows_det, c
         render_separate=True,
         star_render_mode=star_render_mode,
         psf_os=args[7],
-    )[0].numpy()
+    )[0].numpy(force=True)
     expected = float64_midpoint_bilinear_reference(
-        epsf_lut.numpy(),
+        epsf_lut.numpy(force=True),
         r_stars_os,
         c_stars_os,
         pe,
@@ -837,7 +836,7 @@ def test_render_epsf_fallback_renders_per_source_transform_stars():
             fallback_to_fft_for_models=True,
             psf_os=args[7],
         )
-        return [np.concatenate([image[0].numpy(), image[1].numpy()]) for image in (actual, expected)]
+        return [np.concatenate([image[0].numpy(force=True), image[1].numpy(force=True)]) for image in (actual, expected)]
 
     _, expected = assert_renders_match(render_pair, 1250.0)
     assert np.sum(expected[:expected.shape[0] // 2]) > 0
@@ -874,7 +873,7 @@ def test_render_epsf_fallback_obs_model_matches_render_full():
         [0.0, 0.0],
     )
 
-    expected = render_full(*common, args[7], *source_args, render_separate=False, obs_model=obs_model)[0].numpy()
+    expected = render_full(*common, args[7], *source_args, render_separate=False, obs_model=obs_model)[0].numpy(force=True)
     actual = render_epsf(
         *common,
         epsf_lut,
@@ -883,7 +882,7 @@ def test_render_epsf_fallback_obs_model_matches_render_full():
         obs_model=obs_model,
         fallback_to_fft_for_models=True,
         psf_os=args[7],
-    )[0].numpy()
+    )[0].numpy(force=True)
 
     np.testing.assert_allclose(actual, expected)
 
@@ -971,8 +970,8 @@ def test_render_piecewise():
     star_render_mode = 'streak'
     fimg2 = render_full(h_fpa_os, w_fpa_os, h_fpa_pad_os, w_fpa_pad_os, h_pad_os_div2, w_pad_os_div2, s_osf, psf_os, r_obs_os, c_obs_os, pe_obs_os, r_stars_os, c_stars_os, pe_stars_os, t_start_star, t_end_star, t_osf, star_rot_rate, star_tran_os, render_separate=render_separate, obs_model=obs_model, star_render_mode=star_render_mode)
 
-    np.testing.assert_allclose(img[0].numpy(), img2[0].numpy(), rtol=30.0, atol=0.001)
-    np.testing.assert_allclose(fimg[0].numpy(), fimg2[0].numpy(), rtol=8.0, atol=0.002)
+    np.testing.assert_allclose(img[0].numpy(force=True), img2[0].numpy(force=True), rtol=30.0, atol=0.001)
+    np.testing.assert_allclose(fimg[0].numpy(force=True), fimg2[0].numpy(force=True), rtol=8.0, atol=0.002)
 
 
 @pytest.mark.parametrize(
@@ -983,8 +982,8 @@ def test_render_epsf_trailed_lut_arguments_warn_and_are_ignored(deprecated):
     def render(**kwargs):
         return render_epsf(
             72, 96, 96, 120, 12, 12, 3, lut, [], [], [],
-            tf.constant([30.2, 61.7]), tf.constant([38.9, 70.25]), tf.constant([400., 9000.]),
-            0., 3., 9, 0.004, [0.4, -0.7], star_render_mode='streak', **kwargs)[0].numpy()
+            tensor([30.2, 61.7]), tensor([38.9, 70.25]), tensor([400., 9000.]),
+            0., 3., 9, 0.004, [0.4, -0.7], star_render_mode='streak', **kwargs)[0].numpy(force=True)
 
     with pytest.warns(DeprecationWarning, match=next(iter(deprecated))):
         assert_renders_match(lambda: (render(**deprecated), render()), 9400.0)

@@ -427,10 +427,10 @@ def test_has_key_deep():
     assert(config.has_key_deep({ 'test': [{ 'test2': [{ 'test3': 0}]}]}, 'test3') is True)
 
 
-def test_cache():
+def test_cache(tmp_path):
 
     param = {
-        '$cache': './tests/',
+        '$cache': str(tmp_path),
         'param': {
             'test': 'test'
         }
@@ -460,8 +460,7 @@ def test_cache():
 
     assert(tform['test'] == 'cached_value')
 
-    import shutil
-    shutil.rmtree('./tests/.satsim_cache/')
+    config._create_or_get_diskcache(param).close()
 
 
 def test_epsf_transform_defers_render_mode_cache(tmp_path):

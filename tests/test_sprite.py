@@ -24,7 +24,7 @@ def test_load_sprite():
     expected[4,3] = 1.0 / 3.0
     expected[4,4] = 1.0 / 3.0
 
-    np.testing.assert_array_almost_equal_nulp(img, expected)
+    np.testing.assert_array_almost_equal_nulp(img.numpy(), expected.astype(np.float32))
 
     img = load_sprite_from_file('./tests/sprite.nosupport', normalize=True)
 

@@ -61,7 +61,7 @@ def _apply_seed_tree(param, rng):
     if isinstance(param, dict):
         if _has_rkey(param, '$sample'):
             if 'seed' not in param or param['seed'] is None:
-                param['seed'] = int(rng.randint(0, _SEED_MAX))
+                param['seed'] = int(rng.randint(0, _SEED_MAX, dtype=np.int64))
 
         for k, v in param.items():
             if k == 'seed':
@@ -100,7 +100,12 @@ def parse_function(param):
         A `function`, a lambda function encapsulating the parsed function and
             arguments
     """
-    module = importlib.import_module(param['module'])
+    module_name = param['module']
+    # Older SatSim examples reference these two operations by module name.
+    if module_name == 'tensorflow.image' and param.get('function', param.get('$function')) in (
+            'adjust_brightness', 'adjust_gamma'):
+        module_name = 'satsim.image.augment'
+    module = importlib.import_module(module_name)
 
     if '$function' in param:
         function = getattr(module, param['$function'])

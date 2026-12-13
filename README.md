@@ -1,8 +1,12 @@
-# SatSim
+# SatSim for PyTorch
 
-[![Unit Tests](https://github.com/ssc-ai/satsim/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/ssc-ai/satsim/actions/workflows/unit-tests.yml)
+[中文项目说明](README.zh-CN.md) · [Windows GPU 快速开始与实测结果](WINDOWS_PYTORCH.md)
 
-**SatSim source code was developed under contract with AFRL/RDSM, and is approved for public release under Public Affairs release approval #AFRL-2022-1116.**
+This port migrates the optical rendering pipeline of [SatSim 0.27.2](https://github.com/ssc-ai/satsim/tree/6e15f7a8bf067a963b5101cf0c52e55116d2dda3) from TensorFlow to PyTorch for CPU and NVIDIA CUDA. Install this checkout in a dedicated virtual environment.
+
+Upstream release notice
+
+> **SatSim source code was developed under contract with AFRL/RDSM, and is approved for public release under Public Affairs release approval #AFRL-2022-1116.**
 
 SatSim is a GPU-accelerated synthetic data generation engine for space domain awareness scenes. It renders electro-optical imagery of resident space objects (RSOs), produces labels and metadata for detection workflows, and includes analytical RADAR and passive-RF paths for measurement simulation. Configurations are plain JSON or YAML, so a single scenario can be fixed, procedurally sampled, or generated from Python functions.
 
@@ -22,32 +26,28 @@ _Synthetic PANDORA wide-field imagery generated for sensor modeling, adapted fro
 - Adds environmental effects including skyglow, moonlight, twilight, daytime sky brightness, and procedural cloud attenuation and glow.
 - Generates nominal, RPO, breakup, collision, Monte Carlo, and sensor-variation scenarios through `$sample`, `$generator`, `$function`, `$pipeline`, `$compound`, `$ref`, and `$import`.
 - Writes SatNet-style annotations, FITS image frames, annotated JPEGs, APNG movies, CZML visualizations, analytical EO observations, RADAR observations, and passive-RF TDOA/FDOA observations.
-- Can augment TensorFlow datasets by injecting synthetic targets into real imagery during training.
+- Can augment PyTorch datasets by injecting synthetic targets into real imagery during training.
 
 ## Quick Start
 
-Install the released package:
+Install this checkout in a virtual environment. See [installation](docs/installation.md)
+for the tested NVIDIA build and PowerShell commands. The upstream PyPI release
+uses a different backend.
 
-```bash
-pip3 install satsim
-```
-
-Run an EO image simulation from a JSON, `.yml`, or `.yaml` configuration:
-
-```bash
-satsim --debug INFO run --device 0 --mode eager --output_dir output/ input/config.json
-```
+~~~bash
+python -m pip install -e .
+satsim run --device auto --output_dir output tests/config_static.json
+~~~
 
 Use SatSim from Python:
 
 ```python
 from satsim import gen_multi, load_json
 
-ssp = load_json("input/config.json")
+ssp = load_json("tests/config_static.json")
 ssp["sim"]["samples"] = 50
-ssp["geometry"]["obs"]["list"][0]["mv"] = 17.5
 
-gen_multi(ssp, eager=True, output_dir="output/")
+gen_multi(ssp, device="auto", output_dir="output/")
 ```
 
 The CLI writes each run to a timestamped output directory. Typical EO products include `ImageFiles/*.fits`, `Annotations/*.json`, `AnnotatedImages/*.jpg`, optional segmentation TIFFs, optional ground-truth TIFF stacks, `movie.png`, and `satsim.czml`. EO, RADAR, and passive-RF runs preserve the transformed `config.json`; analytical products are written under `AnalyticalObservations`.

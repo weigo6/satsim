@@ -131,3 +131,6 @@ internal/
 # CI test assets
 sstrc7-test-catalog.zip
 share/sstrc7/
+
+# Local simulation output
+/output/

@@ -32,8 +32,6 @@ BROWSER := python3 -c "$$BROWSER_PYSCRIPT"
 test testp coverage cpucoverage: export OPENBLAS_NUM_THREADS ?= 1
 test testp coverage cpucoverage: export OMP_NUM_THREADS ?= 1
 test testp coverage cpucoverage: export NUMBA_NUM_THREADS ?= 1
-test testp coverage cpucoverage: export TF_NUM_INTRAOP_THREADS ?= 1
-test testp coverage cpucoverage: export TF_NUM_INTEROP_THREADS ?= 1
 
 help:
 	@python3 -c "$$PRINT_HELP_PYSCRIPT" < $(MAKEFILE_LIST)

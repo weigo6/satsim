@@ -1,10 +1,9 @@
 """Tests for `satsim.image.epsf`."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import numpy as np
 import pytest
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 from satsim.image.epsf import (
     add_epsf_counts,
@@ -23,11 +22,9 @@ from satsim.image.epsf import (
     transform_and_add_trailed_epsf,
 )
 from satsim.image.psf import gen_gaussian
-from satsim.util import configure_eager
 from tests.epsf_helpers import assert_equivalent, assert_renders_match, float64_midpoint_bilinear_reference
 
 
-configure_eager()
 
 
 def _centroid(image):
@@ -41,8 +38,8 @@ def test_build_epsf_lut_delta_shape_and_normalization():
     lut = build_epsf_lut(None, 3, 5)
 
     assert(lut.shape == (3, 3, 5, 5))
-    np.testing.assert_allclose(tf.reduce_sum(lut, axis=[2, 3]).numpy(), np.ones([3, 3]))
-    np.testing.assert_array_equal(lut[:, :, 2, 2].numpy(), np.ones([3, 3]))
+    np.testing.assert_allclose(torch.sum(lut, axis=[2, 3]).numpy(force=True), np.ones([3, 3]))
+    np.testing.assert_array_equal(lut[:, :, 2, 2].numpy(force=True), np.ones([3, 3]))
 
 
 def test_resolve_phase_oversample_uses_centroid_error_target():
@@ -58,18 +55,18 @@ def test_effective_epsf_batch_size_honors_budget_and_expansion():
         5,
         point_rendering='floor',
         batch_element_budget=32000000,
-    ).numpy()
+    ).numpy(force=True)
     bilinear_batch = effective_epsf_batch_size(
         5,
         point_rendering='bilinear',
         batch_element_budget=32000000,
-    ).numpy()
+    ).numpy(force=True)
     transform_batch = effective_epsf_batch_size(
         5,
         point_rendering='floor',
         batch_element_budget=32000000,
         temporal_osf=8,
-    ).numpy()
+    ).numpy(force=True)
 
     assert(floor_batch == 262144)
     assert(bilinear_batch == 262144)
@@ -81,13 +78,13 @@ def test_effective_epsf_batch_size_uses_cap_only_when_present():
         5,
         point_rendering='floor',
         batch_element_budget=32000000,
-    ).numpy()
+    ).numpy(force=True)
     capped = effective_epsf_batch_size(
         5,
         point_rendering='floor',
         batch_element_budget=32000000,
         batch_size_cap=7,
-    ).numpy()
+    ).numpy(force=True)
 
     assert(uncapped > 1024)
     assert(capped == 7)
@@ -98,7 +95,7 @@ def test_effective_epsf_batch_size_large_budget_does_not_overflow_int32():
         5,
         point_rendering='floor',
         batch_element_budget=10_000_000_000,
-    ).numpy()
+    ).numpy(force=True)
 
     assert(batch == 262144)
 
@@ -110,8 +107,8 @@ def test_build_epsf_lut_does_not_normalize_cropped_kernel_by_default():
     default_lut = build_epsf_lut(psf_os, 1, 3)
     normalized_lut = build_epsf_lut(psf_os, 1, 3, normalize=True)
 
-    default_sum = tf.reduce_sum(default_lut, axis=[2, 3]).numpy()
-    normalized_sum = tf.reduce_sum(normalized_lut, axis=[2, 3]).numpy()
+    default_sum = torch.sum(default_lut, axis=[2, 3]).numpy(force=True)
+    normalized_sum = torch.sum(normalized_lut, axis=[2, 3]).numpy(force=True)
 
     assert(np.all(default_sum < 1.0))
     np.testing.assert_allclose(normalized_sum, np.ones([1, 1]), atol=1e-6)
@@ -128,14 +125,14 @@ def test_build_epsf_lut_rejects_invalid_kernel_size():
 def test_add_epsf_counts_bilinear_weights_and_centroid():
     lut = build_epsf_lut(None, 2, 1)
     img = add_epsf_counts(
-        tf.zeros([3, 3], tf.float32),
+        torch.zeros([3, 3], dtype=torch.float32),
         [1.5],
         [1.5],
         [100.0],
         lut,
         2,
         point_rendering='bilinear',
-    ).numpy()
+    ).numpy(force=True)
 
     expected = np.zeros([3, 3])
     expected[0, 0] = 25.0
@@ -150,7 +147,7 @@ def test_add_epsf_counts_bilinear_weights_and_centroid():
 def test_add_epsf_counts_phase_nearest_centroid_within_quantization_bound():
     s_osf = 3
     phase_oversample = 4
-    psf_os = gen_gaussian(93, 93, 1.5 * s_osf).numpy()
+    psf_os = gen_gaussian(93, 93, 1.5 * s_osf).numpy(force=True)
     bilinear_lut = build_epsf_lut(psf_os, s_osf, 31, normalize=True)
     phase_lut = build_epsf_lut(psf_os, s_osf, 31, normalize=True, phase_oversample=phase_oversample)
     row_det = 24.37
@@ -159,23 +156,23 @@ def test_add_epsf_counts_phase_nearest_centroid_within_quantization_bound():
     c_os = (col_det + 0.5) * s_osf - 0.5
 
     expected = add_epsf_counts(
-        tf.zeros([64, 64], tf.float32),
+        torch.zeros([64, 64], dtype=torch.float32),
         [r_os],
         [c_os],
         [100.0],
         bilinear_lut,
         s_osf,
         point_rendering='bilinear',
-    ).numpy()
+    ).numpy(force=True)
     img = add_epsf_counts(
-        tf.zeros([64, 64], tf.float32),
+        torch.zeros([64, 64], dtype=torch.float32),
         [r_os],
         [c_os],
         [100.0],
         phase_lut,
         s_osf,
         point_rendering='phase_nearest',
-    ).numpy()
+    ).numpy(force=True)
 
     np.testing.assert_allclose(np.sum(img), 100.0, atol=1e-4)
     np.testing.assert_allclose(
@@ -188,14 +185,14 @@ def test_add_epsf_counts_phase_nearest_centroid_within_quantization_bound():
 def test_add_epsf_counts_edge_clipping_does_not_renormalize():
     lut = build_epsf_lut(None, 2, 1)
     img = add_epsf_counts(
-        tf.zeros([2, 2], tf.float32),
+        torch.zeros([2, 2], dtype=torch.float32),
         [-0.5],
         [-0.5],
         [100.0],
         lut,
         2,
         point_rendering='bilinear',
-    ).numpy()
+    ).numpy(force=True)
 
     expected = np.zeros([2, 2])
     expected[0, 0] = 25.0
@@ -204,7 +201,7 @@ def test_add_epsf_counts_edge_clipping_does_not_renormalize():
 
 
 def test_add_epsf_counts_padded_scatter_clips_all_edges():
-    lut = tf.ones([1, 1, 3, 3], tf.float32)
+    lut = torch.ones([1, 1, 3, 3], dtype=torch.float32)
     cases = [
         ((-1, 1), np.array([[1, 1, 1], [0, 0, 0], [0, 0, 0]], dtype=np.float32)),
         ((3, 1), np.array([[0, 0, 0], [0, 0, 0], [1, 1, 1]], dtype=np.float32)),
@@ -214,14 +211,14 @@ def test_add_epsf_counts_padded_scatter_clips_all_edges():
 
     for (row, col), expected in cases:
         img = add_epsf_counts(
-            tf.zeros([3, 3], tf.float32),
+            torch.zeros([3, 3], dtype=torch.float32),
             [row],
             [col],
             [1.0],
             lut,
             1,
             point_rendering='floor',
-        ).numpy()
+        ).numpy(force=True)
         np.testing.assert_allclose(img, expected)
 
 
@@ -232,7 +229,7 @@ def test_add_epsf_counts_matches_across_batch_sizes():
     cnt = [10.0, 20.0, 30.0, 40.0]
 
     expected = add_epsf_counts(
-        tf.zeros([12, 12], tf.float32),
+        torch.zeros([12, 12], dtype=torch.float32),
         r,
         c,
         cnt,
@@ -240,10 +237,10 @@ def test_add_epsf_counts_matches_across_batch_sizes():
         3,
         batch_size=1,
         point_rendering='bilinear',
-    ).numpy()
+    ).numpy(force=True)
     for batch_size in (2, 7, None):
         actual = add_epsf_counts(
-            tf.zeros([12, 12], tf.float32),
+            torch.zeros([12, 12], dtype=torch.float32),
             r,
             c,
             cnt,
@@ -251,7 +248,7 @@ def test_add_epsf_counts_matches_across_batch_sizes():
             3,
             batch_size=batch_size,
             point_rendering='bilinear',
-        ).numpy()
+        ).numpy(force=True)
         np.testing.assert_allclose(actual, expected, atol=1e-6)
 
 
@@ -305,14 +302,14 @@ def test_add_epsf_counts_matches_numpy_reference_deposit_with_off_frame_centers(
     fpa, r_os, c_os, cnt, lut = _random_epsf_case(13, 17, s_osf, 7, 300, seed=11)
 
     actual = add_epsf_counts(
-        tf.constant(fpa),
+        tensor(fpa),
         r_os,
         c_os,
         cnt,
         lut,
         s_osf,
         point_rendering=point_rendering,
-    ).numpy()
+    ).numpy(force=True)
 
     expected = _reference_epsf_deposit(fpa, r_os, c_os, cnt, lut, s_osf, point_rendering)
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-4)
@@ -322,14 +319,14 @@ def test_add_epsf_counts_is_bit_identical_across_repeated_cpu_calls():
     s_osf = 3
     fpa, r_os, c_os, cnt, lut = _random_epsf_case(96, 96, s_osf, 7, 4000, seed=5)
 
-    with tf.device('/CPU:0'):
-        first = add_epsf_counts(tf.constant(fpa), r_os, c_os, cnt, lut, s_osf).numpy()
-        second = add_epsf_counts(tf.constant(fpa), r_os, c_os, cnt, lut, s_osf).numpy()
+    with torch.device('cpu'):
+        first = add_epsf_counts(tensor(fpa), r_os, c_os, cnt, lut, s_osf).numpy(force=True)
+        second = add_epsf_counts(tensor(fpa), r_os, c_os, cnt, lut, s_osf).numpy(force=True)
 
     np.testing.assert_array_equal(first, second)
 
 
-@pytest.mark.skipif(not tf.config.get_visible_devices('GPU'), reason='GPU required')
+@pytest.mark.skipif(not torch.cuda.device_count(), reason='GPU required')
 def test_add_epsf_counts_gpu_matches_reference_across_repeated_calls():
     s_osf = 3
     fpa, r_os, c_os, cnt, lut = _random_epsf_case(96, 96, s_osf, 7, 4000, seed=5)
@@ -338,17 +335,17 @@ def test_add_epsf_counts_gpu_matches_reference_across_repeated_calls():
     # Parallel GPU accumulation can change summation order between calls.
     # Check each call against the float64 reference instead of requiring
     # bit identity; use the same tolerance as the off-frame deposit test.
-    with tf.device('/GPU:0'):
+    with torch.device('cuda:0'):
         for _ in range(3):
-            actual = add_epsf_counts(tf.constant(fpa), r_os, c_os, cnt, lut, s_osf)
-            assert 'GPU:0' in actual.device
-            np.testing.assert_allclose(actual.numpy(), expected, rtol=1e-5, atol=1e-4)
+            actual = add_epsf_counts(tensor(fpa), r_os, c_os, cnt, lut, s_osf)
+            assert actual.is_cuda
+            np.testing.assert_allclose(actual.numpy(force=True), expected, rtol=1e-5, atol=1e-4)
 
 
 def test_transform_and_add_epsf_preserves_flux_for_static_source():
     lut = build_epsf_lut(None, 3, 1)
     img = transform_and_add_epsf(
-        tf.zeros([8, 8], tf.float32),
+        torch.zeros([8, 8], dtype=torch.float32),
         [12.5],
         [13.5],
         [90.0],
@@ -360,7 +357,7 @@ def test_transform_and_add_epsf_preserves_flux_for_static_source():
         lut,
         3,
         point_rendering='bilinear',
-    ).numpy()
+    ).numpy(force=True)
 
     np.testing.assert_allclose(np.sum(img), 90.0, atol=1e-5)
 
@@ -368,7 +365,7 @@ def test_transform_and_add_epsf_preserves_flux_for_static_source():
 def test_transform_and_add_epsf_t_osf_one_samples_mid_exposure():
     lut = build_epsf_lut(None, 1, 3)
     img = transform_and_add_epsf(
-        tf.zeros([12, 12], tf.float32),
+        torch.zeros([12, 12], dtype=torch.float32),
         [5.0],
         [5.0],
         [100.0],
@@ -380,7 +377,7 @@ def test_transform_and_add_epsf_t_osf_one_samples_mid_exposure():
         lut,
         1,
         point_rendering='floor',
-    ).numpy()
+    ).numpy(force=True)
 
     np.testing.assert_allclose(np.sum(img), 100.0, atol=1e-5)
     np.testing.assert_allclose(_centroid(img), [6.0, 5.0], atol=1e-6)
@@ -409,9 +406,9 @@ def test_default_filter_keeps_every_contributing_source(t_start, t_end, rotation
 
     def render(filter_out_of_bounds):
         return transform_and_add_epsf(
-            tf.constant(fpa), r_os, c_os, cnt, t_start, t_end, 8, rotation, translation, lut, s_osf,
+            tensor(fpa), r_os, c_os, cnt, t_start, t_end, 8, rotation, translation, lut, s_osf,
             filter_out_of_bounds=filter_out_of_bounds,
-        ).numpy()
+        ).numpy(force=True)
 
     kept, _, _ = filter_epsf_sources_in_bounds(
         fpa, r_os, c_os, cnt, t_start, t_end, rotation, translation, s_osf, kernel_size)
@@ -425,11 +422,11 @@ def test_filter_culls_beyond_support_halo(rotation):
     rows = np.array([-9.5, -8.5, 44.5, 45.5], np.float32)
 
     kept, _, _ = filter_epsf_sources_in_bounds(
-        tf.zeros([12, 12]), rows, np.full(4, 18.0, np.float32), np.ones(4, np.float32),
+        torch.zeros([12, 12]), rows, np.full(4, 18.0, np.float32), np.ones(4, np.float32),
         0.0, 1.0, rotation, [0.0, 0.0], 3, 5,
     )
 
-    np.testing.assert_array_equal(kept.numpy(), [-8.5, 44.5])
+    np.testing.assert_array_equal(kept.numpy(force=True), [-8.5, 44.5])
 
 
 @pytest.mark.parametrize('point_rendering', ['floor', 'bilinear'])
@@ -450,25 +447,25 @@ def test_filter_keeps_every_contributing_source_for_any_offset(s_osf, offset, po
 
     def render(filter_out_of_bounds):
         return transform_and_add_epsf(
-            tf.zeros([12, 12]), rows, cols, np.ones(rows.shape, np.float32), 0.0, 1.0, 1, 0.0, [0.0, 0.0],
-            tf.ones([s_osf, s_osf, 5, 5]), s_osf, filter_out_of_bounds=filter_out_of_bounds,
+            torch.zeros([12, 12]), rows, cols, np.ones(rows.shape, np.float32), 0.0, 1.0, 1, 0.0, [0.0, 0.0],
+            torch.ones([s_osf, s_osf, 5, 5]), s_osf, filter_out_of_bounds=filter_out_of_bounds,
             point_rendering=point_rendering, position_offset_os=offset,
-        ).numpy()
+        ).numpy(force=True)
 
     _, unfiltered = assert_renders_match(lambda: (render(True), render(False)), float(rows.size))
     assert unfiltered.sum() > 0
 
 
-def test_graph_render_accepts_lut_with_dynamic_kernel_size():
+def test_render_accepts_lut_with_dynamic_kernel_size():
     rows, cols, counts = [-30.0, -3.5, 4.25, 14.0], [6.0, 6.0, 5.5, 6.25], [5.0, 10.0, 20.0, 30.0]
-    lut = tf.ones([1, 1, 5, 5]) / 25.0
+    lut = torch.ones([1, 1, 5, 5]) / 25.0
 
     def render(epsf_lut):
-        return transform_and_add_epsf(tf.zeros([12, 12]), rows, cols, counts, 0.0, 1.0, 4, 0.0, [1.0, 0.0], epsf_lut, 1)
+        return transform_and_add_epsf(torch.zeros([12, 12]), rows, cols, counts, 0.0, 1.0, 4, 0.0, [1.0, 0.0], epsf_lut, 1)
 
-    graph = tf.function(render, input_signature=[tf.TensorSpec([1, 1, None, None], tf.float32)])
-
-    np.testing.assert_allclose(graph(lut).numpy(), render(lut).numpy(), rtol=1e-6, atol=1e-6)
+    expected = render(lut)
+    larger = torch.nn.functional.pad(lut, (1, 1, 1, 1))
+    torch.testing.assert_close(render(larger), expected)
 
 
 @pytest.mark.parametrize(
@@ -477,17 +474,17 @@ def test_graph_render_accepts_lut_with_dynamic_kernel_size():
     ids=['static', 'negative-zero', 'static-tensors'],
 )
 def test_exact_zero_motion_renders_identically_for_any_t_osf(rotation, translation, tensor_inputs):
-    # Collection must leave TensorFlow uninitialized so CLI tests can select
+    # Collection must leave PyTorch uninitialized so CLI tests can select
     # their GPU before the first render on hosts with multiple devices.
     if tensor_inputs:
-        rotation = tf.constant(rotation)
-        translation = [tf.constant(value) for value in translation]
+        rotation = tensor(rotation)
+        translation = [tensor(value) for value in translation]
 
     def render(t_osf):
         return transform_and_add_epsf(
-            tf.zeros([8, 8]), [12.3, 7.6], [11.7, 15.2], [10.0, 3.0], 0.0, 1.0, t_osf, rotation, translation,
+            torch.zeros([8, 8]), [12.3, 7.6], [11.7, 15.2], [10.0, 3.0], 0.0, 1.0, t_osf, rotation, translation,
             build_epsf_lut(None, 3, 3), 3,
-        ).numpy()
+        ).numpy(force=True)
 
     assert_renders_match(lambda: (render(5), render(1)), 13.0)
 
@@ -498,47 +495,47 @@ def test_exact_zero_motion_renders_identically_for_any_t_osf(rotation, translati
     ids=['slow-translation', 'slow-rotation', 'graph-rotation'],
 )
 def test_slow_motion_samples_every_midpoint(rotation, translation, graph):
-    lut = tf.constant(np.random.default_rng(5).uniform(0.1, 1.0, [3, 3, 5, 5]).astype(np.float32))
+    lut = tensor(np.random.default_rng(5).uniform(0.1, 1.0, [3, 3, 5, 5]).astype(np.float32))
 
     def render(rotation):
         return transform_and_add_epsf(
-            tf.zeros([12, 12]), [6.4], [30.1], [10.0], 0.0, 1e7, 5, rotation, translation, lut, 3)
+            torch.zeros([12, 12]), [6.4], [30.1], [10.0], 0.0, 1e7, 5, rotation, translation, lut, 3)
 
     if graph:
-        render = tf.function(render, input_signature=[tf.TensorSpec([], tf.float32)])
+        render = torch.no_grad()(render)
     expected = float64_midpoint_bilinear_reference(
-        lut.numpy(), [6.4], [30.1], [10.0], shape=(12, 12), pad=0, start=0, end=1e7, samples=5,
+        lut.numpy(force=True), [6.4], [30.1], [10.0], shape=(12, 12), pad=0, start=0, end=1e7, samples=5,
         velocity=translation, rotation=rotation)
 
-    assert_equivalent(render(rotation).numpy(), expected, 10.0)
+    assert_equivalent(render(rotation).numpy(force=True), expected, 10.0)
 
 
 def test_position_transform_sees_every_sample_without_motion():
     seen = []
 
     def transform(rr, cc):
-        seen.append(int(tf.size(rr)))
+        seen.append(int(rr.numel()))
         return rr, cc
 
     transform_and_add_epsf(
-        tf.zeros([8, 8]), [12.0, 13.0], [12.0, 9.0], [10.0, 5.0], 0.0, 1.0, 5, 0.0, [0.0, 0.0],
+        torch.zeros([8, 8]), [12.0, 13.0], [12.0, 9.0], [10.0, 5.0], 0.0, 1.0, 5, 0.0, [0.0, 0.0],
         build_epsf_lut(None, 3, 3), 3, position_transform=transform)
 
     assert sum(seen) == 2 * 5
 
 
 def test_crop_epsf_lut_center_slice_and_validation():
-    lut = tf.reshape(tf.range(49, dtype=tf.float32), [1, 1, 7, 7])
+    lut = torch.reshape(torch.arange(49, dtype=torch.float32), [1, 1, 7, 7])
 
     np.testing.assert_array_equal(
-        crop_epsf_lut(lut, 3).numpy(),
-        lut.numpy()[:, :, 2:5, 2:5],
+        crop_epsf_lut(lut, 3).numpy(force=True),
+        lut.numpy(force=True)[:, :, 2:5, 2:5],
     )
     np.testing.assert_array_equal(
-        crop_epsf_lut(lut.numpy(), 3),
-        lut.numpy()[:, :, 2:5, 2:5],
+        crop_epsf_lut(lut.numpy(force=True), 3),
+        lut.numpy(force=True)[:, :, 2:5, 2:5],
     )
-    np.testing.assert_array_equal(crop_epsf_lut(lut, 7).numpy(), lut.numpy())
+    np.testing.assert_array_equal(crop_epsf_lut(lut, 7).numpy(force=True), lut.numpy(force=True))
 
     with pytest.raises(ValueError):
         crop_epsf_lut(lut, 4)
@@ -548,7 +545,7 @@ def test_crop_epsf_lut_center_slice_and_validation():
 
 
 def test_epsf_wing_profile_reports_wing_and_lost_energy():
-    lut = tf.ones([1, 1, 5, 5], tf.float32)
+    lut = torch.ones([1, 1, 5, 5], dtype=torch.float32)
 
     profile = epsf_wing_profile(lut, [3])
 
@@ -561,7 +558,7 @@ def test_epsf_wing_profile_reports_wing_and_lost_energy():
 
 
 def test_resolve_epsf_tiers_auto_monotonic_and_summarizes_counts():
-    lut = tf.ones([1, 1, 9, 9], tf.float32) / 81.0
+    lut = torch.ones([1, 1, 9, 9], dtype=torch.float32) / 81.0
 
     tiers = resolve_epsf_tiers(
         lut,
@@ -592,7 +589,7 @@ def test_resolve_epsf_tiers_auto_monotonic_and_summarizes_counts():
 
 
 def test_resolve_epsf_tiers_manual_threshold_is_inclusive():
-    lut = tf.ones([1, 1, 5, 5], tf.float32)
+    lut = torch.ones([1, 1, 5, 5], dtype=torch.float32)
 
     tiers = resolve_epsf_tiers(
         lut,
@@ -611,14 +608,14 @@ def test_resolve_epsf_tiers_manual_threshold_is_inclusive():
 
 
 def test_transform_and_add_epsf_tiers_by_total_flux_not_temporal_sample():
-    lut = tf.ones([1, 1, 5, 5], tf.float32)
+    lut = torch.ones([1, 1, 5, 5], dtype=torch.float32)
     tiers = [
         {'kernel_size': 1, 'flux_max': 50.0},
         {'kernel_size': 5, 'flux_max': np.inf},
     ]
 
     actual = transform_and_add_epsf(
-        tf.zeros([11, 11], tf.float32),
+        torch.zeros([11, 11], dtype=torch.float32),
         [5],
         [5],
         [100.0],
@@ -631,9 +628,9 @@ def test_transform_and_add_epsf_tiers_by_total_flux_not_temporal_sample():
         1,
         point_rendering='floor',
         epsf_tiers=tiers,
-    ).numpy()
+    ).numpy(force=True)
     expected = transform_and_add_epsf(
-        tf.zeros([11, 11], tf.float32),
+        torch.zeros([11, 11], dtype=torch.float32),
         [5],
         [5],
         [100.0],
@@ -645,7 +642,7 @@ def test_transform_and_add_epsf_tiers_by_total_flux_not_temporal_sample():
         lut,
         1,
         point_rendering='floor',
-    ).numpy()
+    ).numpy(force=True)
 
     np.testing.assert_allclose(actual, expected)
 
@@ -654,7 +651,7 @@ def test_auto_crop_criterion_bounds_pixel_and_flux_error():
     y, x = np.indices([9, 9])
     stamp = np.exp(-((y - 4) ** 2 + (x - 4) ** 2) / (2 * 1.4 ** 2))
     stamp = stamp / np.sum(stamp)
-    lut = tf.reshape(tf.cast(stamp, tf.float32), [1, 1, 9, 9])
+    lut = torch.reshape(tensor(stamp, torch.float32), [1, 1, 9, 9])
     noise_fraction = 0.25
     sigma_pix = 5.0
 
@@ -677,23 +674,23 @@ def test_auto_crop_criterion_bounds_pixel_and_flux_error():
             continue
 
         full = add_epsf_counts(
-            tf.zeros([21, 21], tf.float32),
+            torch.zeros([21, 21], dtype=torch.float32),
             [10],
             [10],
             [flux],
             lut,
             1,
             point_rendering='floor',
-        ).numpy()
+        ).numpy(force=True)
         cropped = add_epsf_counts(
-            tf.zeros([21, 21], tf.float32),
+            torch.zeros([21, 21], dtype=torch.float32),
             [10],
             [10],
             [flux],
             crop_epsf_lut(lut, tier['kernel_size']),
             1,
             point_rendering='floor',
-        ).numpy()
+        ).numpy(force=True)
         diff = full - cropped
 
         assert(np.max(np.abs(diff)) <= noise_fraction * sigma_pix + 1e-6)
@@ -704,7 +701,7 @@ def test_auto_crop_dense_dim_field_reduces_stamp_elements_by_more_than_4x():
     y, x = np.indices([51, 51])
     stamp = np.exp(-((y - 25) ** 2 + (x - 25) ** 2) / (2 * 1.5 ** 2))
     stamp = stamp / np.sum(stamp)
-    lut = tf.reshape(tf.cast(stamp, tf.float32), [1, 1, 51, 51])
+    lut = torch.reshape(tensor(stamp, torch.float32), [1, 1, 51, 51])
     tiers = resolve_epsf_tiers(
         lut,
         {
@@ -730,11 +727,11 @@ def test_auto_crop_dense_dim_field_reduces_stamp_elements_by_more_than_4x():
     ids=['build_trailed_epsf_lut', 'transform_and_add_trailed_epsf', 'add_epsf_counts_tiered'])
 def test_removed_trailed_helpers_name_their_replacement(removed):
     with pytest.raises(NotImplementedError, match='transform_and_add_epsf'):
-        removed(tf.zeros([4, 4]), [1.0], [1.0], [1.0])
+        removed(torch.zeros([4, 4]), [1.0], [1.0], [1.0])
 
 
 def test_resolve_epsf_tiers_trail_det_warns_and_is_ignored():
-    lut = tf.ones([1, 1, 5, 5], tf.float32)
+    lut = torch.ones([1, 1, 5, 5], dtype=torch.float32)
     crop = {'mode': 'manual', 'threshold_pe': 10.0, 'kernel_size': 3}
 
     with pytest.warns(DeprecationWarning, match='trail_det'):
@@ -748,8 +745,8 @@ def test_filter_without_kernel_size_warns_and_keeps_center_only_rule():
 
     with pytest.warns(DeprecationWarning, match='kernel_size'):
         kept, _, _ = filter_epsf_sources_in_bounds(
-            tf.zeros([12, 12]), rows, np.full(3, 18.0, np.float32), np.ones(3, np.float32),
+            torch.zeros([12, 12]), rows, np.full(3, 18.0, np.float32), np.ones(3, np.float32),
             0.0, 1.0, 0.0, [0.0, 0.0], 3,
         )
 
-    np.testing.assert_array_equal(kept.numpy(), [18.0])
+    np.testing.assert_array_equal(kept.numpy(force=True), [18.0])

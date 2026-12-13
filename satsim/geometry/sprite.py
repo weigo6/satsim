@@ -1,8 +1,9 @@
 from astropy.io import fits
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 
-def load_sprite_from_file(filename, normalize=True, dtype=tf.float32):
+def load_sprite_from_file(filename, normalize=True, dtype=torch.float32):
     """Load an image or sprite from file based on filename extension.
     Supported formats: FITS
 
@@ -15,11 +16,11 @@ def load_sprite_from_file(filename, normalize=True, dtype=tf.float32):
     """
     if filename.endswith('.fits'):
 
-        hdul = fits.open(filename)
-        img = tf.cast(hdul[0].data, dtype=dtype)
+        with fits.open(filename) as hdul:
+            img = tensor(hdul[0].data, dtype=dtype)
 
         if normalize:
-            img = tf.cast(img / tf.math.reduce_sum(img), dtype)
+            img = tensor(img / torch.sum(img), dtype)
 
         return img
 

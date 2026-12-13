@@ -47,7 +47,7 @@ def _setup(osf=5, psf=True):
     w_fpa_pad_os = (w + 2 * pad) * osf
     h_pad_os_div2 = pad * osf
     w_pad_os_div2 = pad * osf
-    psf_os = gen_gaussian(h_fpa_pad_os, w_fpa_pad_os, 1.2 * osf).numpy() if psf else None
+    psf_os = gen_gaussian(h_fpa_pad_os, w_fpa_pad_os, 1.2 * osf).numpy(force=True) if psf else None
     return (
         h_fpa_os,
         w_fpa_os,
@@ -118,7 +118,7 @@ def _fft_image(kind, row, col, pe, psf=True):
         render_separate=True,
         point_rendering='bilinear',
     )
-    return result[1 if kind == 'target' else 0].numpy()
+    return result[1 if kind == 'target' else 0].numpy(force=True)
 
 
 def _epsf_image(kind, row, col, pe, psf=True, point_rendering='bilinear', phase_oversample=1):
@@ -167,7 +167,7 @@ def _epsf_image(kind, row, col, pe, psf=True, point_rendering='bilinear', phase_
         point_rendering=point_rendering,
         epsf_crop={'mode': 'off'},
     )
-    return result[1 if kind == 'target' else 0].numpy()
+    return result[1 if kind == 'target' else 0].numpy(force=True)
 
 
 def _assert_truth_metrics(image, row, col, pe, centroid_atol, aperture_radius):

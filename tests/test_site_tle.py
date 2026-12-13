@@ -3,13 +3,12 @@ import json
 from unittest.mock import patch
 
 from satsim import config, gen_images
-from satsim.util import configure_eager, MultithreadedTaskQueue
+from satsim.util import MultithreadedTaskQueue
 from satsim.geometry import sgp4
 from astropy.io import fits as afits
 
 
 def test_site_tle():
-    configure_eager()
     ssp = config.load_json('./tests/config_site_tle_simple.json')
     ssp, _ = config.transform(ssp, max_stages=10, with_debug=True)
     ssp['fpa']['num_frames'] = 1

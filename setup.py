@@ -5,10 +5,10 @@
 
 from setuptools import setup, find_packages
 
-with open('README.md') as readme_file:
+with open('README.md', encoding='utf-8') as readme_file:
     readme = readme_file.read()
 
-with open('HISTORY.md') as history_file:
+with open('HISTORY.md', encoding='utf-8') as history_file:
     history = history_file.read()
 
 requirements = [
@@ -16,14 +16,14 @@ requirements = [
     'Cython>=0.29.0',
     'scikit-image>=0.19.3',
     'Pillow>=9.0',
-    'numpy>=1.21.0',
+    'numpy>=1.24,<2',
     'opensimplex>=0.4.0',
     'PyYAML>=6.0',
     'matplotlib>=3.7.0',
-    'astropy>=5.2.1',
+    'astropy>=5.2.1,<7',
     'apng>=0.3.4',
     'scipy>=1.10',
-    'tensorflow>=2.4',
+    'torch>=2.7',
     'skyfield>=1.45',
     'sgp4>=2.21',
     'poppy>=1.0.3',
@@ -31,7 +31,7 @@ requirements = [
     'pydash>=4.9.0',
     'asdf>=2.14.3,<3',
     'asdf-astropy>=0.4.0',
-    'pygc>=1.3.0',
+    'pyproj>=3.4',
     'numba>=0.56.0',
     'pooch>=1.6.0',
     'czmlpy>=0.9.0',
@@ -39,9 +39,7 @@ requirements = [
     'imagecodecs>=2023.3.16',
 ]
 
-setup_requirements = ['pytest-runner', ]
-
-test_requirements = ['pytest', ]
+test_requirements = ['pytest>=7,<9', 'jsonschema>=4.23,<5']
 
 setup(
     author="Alex Cabello",
@@ -50,8 +48,6 @@ setup(
         'Development Status :: 4 - Beta',
         'Intended Audience :: Developers',
         'Natural Language :: English',
-        'Programming Language :: Python :: 3.8',
-        'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
@@ -69,9 +65,9 @@ setup(
     keywords='satsim',
     name='satsim',
     packages=find_packages(include=['satsim', 'satsim.*']),
-    setup_requires=setup_requirements,
+    python_requires='>=3.10',
     test_suite='tests',
-    tests_require=test_requirements,
+    extras_require={'test': test_requirements},
     url='https://github.com/ssc-ai/satsim',
     version='0.27.2',
     zip_safe=False,

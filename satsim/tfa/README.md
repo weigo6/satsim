@@ -1,9 +1,9 @@
-TensorFlow Addons
-=================
+Image transforms
+================
 
-This code has been copied from the TensorFlow Addon repo which has been deprecated and is no longer maintained.
-
-A few notes on what was copied:
+This directory preserves the image transform API used by SatSim. The current
+implementation uses PyTorch. The original API and tests came from TensorFlow
+Addons. Historical source paths follow for attribution.
 
 Original Git Repo:
 

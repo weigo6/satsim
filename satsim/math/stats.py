@@ -1,6 +1,7 @@
 from __future__ import division, print_function, absolute_import
 
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 import numpy as np
 import math
 
@@ -22,7 +23,8 @@ def signal_to_noise_ratio(signal, background, noise):
         An `array`, signal to noise ratio
     """
 
-    return signal / tf.sqrt(signal + background + noise * noise)
+    signal, background, noise = [tensor(v) for v in (signal, background, noise)]
+    return signal / torch.sqrt(signal + background + noise * noise)
 
 
 def aperture_signal_to_noise_ratio(signal, background, noise, mask):

@@ -5,7 +5,8 @@ import importlib
 
 import numpy as np
 import pytest
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor, host
 from astropy.io import fits as afits
 from astropy.time import Time
 from astropy.wcs import WCS
@@ -50,7 +51,7 @@ def distortion():
 
 
 def centroid(image):
-    im = np.asarray(image, float)
+    im = np.asarray(host(image), float)
     y, x = np.indices(im.shape)
     return np.array([(y * im).sum(), (x * im).sum()]) / im.sum()
 
@@ -100,7 +101,7 @@ def test_fft_padding_does_not_undergo_distortion(distortion, graph):
 
     def render():
         return transform_and_add_counts(
-            tf.zeros([64, 80]),
+            torch.zeros([64, 80]),
             [30.0],
             [380.0],
             [100.0],
@@ -114,8 +115,8 @@ def test_fft_padding_does_not_undergo_distortion(distortion, graph):
             position_transform=mapping,
         )
 
-    image = tf.function(render)() if graph else render()
-    np.testing.assert_allclose(np.sum(image), 100.0, rtol=1e-6)
+    image = torch.no_grad()(render)() if graph else render()
+    np.testing.assert_allclose(np.sum(host(image)), 100.0, rtol=1e-6)
     expected = distortion.ideal_to_detector([30.0, 30.0], [29.9125, 29.7375])
     np.testing.assert_allclose(centroid(image), np.mean(expected, axis=1), atol=1e-4)
 
@@ -192,8 +193,8 @@ def test_catalog_star_can_enter_later_frames(tmp_path, monkeypatch, catalog_mode
     frames = list(image_generator(ssp, with_meta=True, num_sets=1))
     assert len(frames[0][12]["ra"]) == 0
     for i in [4, 5]:
-        assert np.asarray(reference[i][4]).sum() > 100.0
-        assert np.asarray(frames[i][4]).sum() > 100.0
+        assert host(reference[i][4]).sum() > 100.0
+        assert host(frames[i][4]).sum() > 100.0
         np.testing.assert_allclose(frames[i][12]["ra"], [sky[0]])
         np.testing.assert_allclose(frames[i][12]["mv"], [12.0])
         assert len(frames[i][12]["variable"]) == 1
@@ -230,7 +231,7 @@ def test_no_site_catalog_wcs_at_exposure_start(tmp_path, rotation, translation, 
         )
         # Reopen the independently qualified output WCS.
         _, header = output_fits.save(
-            str(tmp_path / "frame{}.fits".format(i)), np.asarray(frame[4]),
+            str(tmp_path / "frame{}.fits".format(i)), host(frame[4]),
             exposure_time=ssp['fpa']['time']['exposure'], astrometrics=frame[2]
         )
         header = afits.getheader(tmp_path / "frame{}.fits".format(i))
@@ -293,7 +294,7 @@ def test_distorted_synthetic_target_preserves_epoch(tmp_path, mode, epoch, brigh
         expected_flux = 20.0 + epoch + i + 0.5
         np.testing.assert_allclose(np.sum(reference[i][3][0]["pp"]), expected_flux)
         np.testing.assert_allclose(np.sum(frame[3][0]["pp"]), expected_flux)
-        np.testing.assert_allclose(np.sum(frame[5]), expected_flux, rtol=3e-3)
+        np.testing.assert_allclose(np.sum(host(frame[5])), expected_flux, rtol=3e-3)
 
 
 @pytest.mark.parametrize("mode", ["fftconv2p", "epsf"])
@@ -306,8 +307,8 @@ def test_generator_target_truth_annotation_and_fits(tmp_path, mode, crop):
     ob = objects[0]
     expected = [np.average(ob["rrr"], weights=ob["pp"]), np.average(ob["rcc"], weights=ob["pp"])]
     np.testing.assert_allclose(centroid(target), expected, atol=0.04)
-    np.testing.assert_allclose(np.sum(target), np.sum(ob["pp"]), rtol=3e-3)
-    _, header = output_fits.save(str(tmp_path / "output.fits"), np.asarray(target),
+    np.testing.assert_allclose(np.sum(host(target)), np.sum(ob["pp"]), rtol=3e-3)
+    _, header = output_fits.save(str(tmp_path / "output.fits"), host(target),
                                  exposure_time=ssp['fpa']['time']['exposure'], astrometrics=meta)
     assert header["CTYPE1"] == "RA---TPV"
     assert "PV1_1" in header
@@ -335,11 +336,11 @@ def test_distortion_and_plain_output_have_identical_acquisition_timing(tmp_path,
         headers = []
         for name, frame in [('distorted', distorted_frame), ('ordinary', ordinary_frame)]:
             filename = tmp_path / '{}-{}.fits'.format(name, index)
-            output_fits.save(filename, np.asarray(frame[0]), exposure_time=1.75,
+            output_fits.save(filename, host(frame[0]), exposure_time=1.75,
                              astrometrics=frame[2], fits_compression=compression)
             with afits.open(filename) as hdus:
                 header = hdus[1 if compression else 0].header.copy()
-                np.testing.assert_array_equal(hdus[1 if compression else 0].data, frame[0])
+                np.testing.assert_array_equal(hdus[1 if compression else 0].data, host(frame[0]))
             headers.append(header)
             # Export does not change the generator's midpoint measurement epoch.
             if tracked:
@@ -421,7 +422,7 @@ def test_catalog_star_and_orbit_share_exported_wcs(tmp_path, mode, flipud, flipl
     ssp["geometry"]["obs"]["list"] = [target]
     frame = next(image_generator(ssp, output_dir=str(tmp_path), with_meta=True, num_sets=1))
     assert len(frame[3]) == 1
-    _, h = output_fits.save(str(tmp_path / "sky.fits"), np.asarray(frame[4]),
+    _, h = output_fits.save(str(tmp_path / "sky.fits"), host(frame[4]),
                             exposure_time=ssp['fpa']['time']['exposure'], astrometrics=frame[2])
     w = WCS(h)
     expected = w.all_world2pix([[91.79056434, -3.41884296]], 0)[0][::-1]
@@ -445,18 +446,17 @@ def test_disabled_distortion_preserves_rendered_scene(tmp_path):
     plain = next(image_generator(copy.deepcopy(ssp), with_meta=True, num_sets=1))
     ssp["fpa"]["distortion"] = None
     disabled = next(image_generator(ssp, with_meta=True, num_sets=1))
-    np.testing.assert_array_equal(plain[5], disabled[5])
+    np.testing.assert_array_equal(host(plain[5]), host(disabled[5]))
     assert "wcs_header" not in disabled[2]
 
 
-def test_tensorflow_graph_mapping(distortion):
+def test_torch_mapping(distortion):
     mapping = distortion.transform(1)
 
-    @tf.function
     def mapped(r, c):
         return mapping(r, c)
 
-    r, c = tf.constant([20.0, 30.0]), tf.constant([15.0, 40.0])
+    r, c = tensor([20.0, 30.0]), tensor([15.0, 40.0])
     actual = mapped(r, c)
     expected = distortion.ideal_to_detector(r, c)
     np.testing.assert_allclose(actual, expected, atol=2e-6)
@@ -505,7 +505,7 @@ def test_generated_ideal_stars_are_selected_per_frame(tmp_path, monkeypatch):
     assert len(frames[0][12]["ra"]) == 0
     assert len(frames[5][12]["ra"]) == 1
     np.testing.assert_array_equal(frames[5][12]["ra"], [0])
-    assert np.asarray(frames[5][4]).sum() > 900
+    assert host(frames[5][4]).sum() > 900
 
 
 @pytest.mark.parametrize("order", range(2, 8))
@@ -580,4 +580,4 @@ def test_stationary_catalog_halo_does_not_extrapolate(tmp_path):
     frame = next(image_generator(ssp,with_meta=True,num_sets=1))
     assert len(frame[12]['ra']) == 1
     np.testing.assert_allclose(frame[12]['ra'],[sky[0,0]])
-    assert np.asarray(frame[4]).sum() > 0
+    assert host(frame[4]).sum() > 0

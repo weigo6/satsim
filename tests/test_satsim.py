@@ -1,6 +1,4 @@
 """Tests for `satsim` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import os
 import pickle
@@ -30,8 +28,7 @@ from satsim.satsim import (
     _psf_config_for_generation,
     _save_epsf_lut_cache,
 )
-from satsim.util import configure_eager
-from satsim.util.system import is_tensorflow_running_on_cpu
+from satsim.util.system import is_running_on_cpu, host
 from satsim.util import MultithreadedTaskQueue
 from tests.epsf_helpers import assert_renders_match, deterministic_ops
 
@@ -56,7 +53,6 @@ def test_target_centroid(render_size=None):
 
 def _test_star_brightness(render_size=None):
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
 
@@ -88,7 +84,6 @@ def _test_star_brightness(render_size=None):
 
 def test_star_brightness_polar():
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
     ssp['fpa']['num_frames'] = 1
@@ -118,7 +113,6 @@ def test_star_brightness_polar():
 
 def _test_target_brightness(render_size=None):
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
 
@@ -163,7 +157,6 @@ def _test_target_centroid(render_size=None):
     as whole numbers and edges as X.5.
     """
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
 
@@ -215,7 +208,7 @@ def _test_target_centroid(render_size=None):
 
         # print(scipy.ndimage.center_of_mass(fpa2))
 
-        if is_tensorflow_running_on_cpu():
+        if is_running_on_cpu():
             np.testing.assert_allclose(scipy.ndimage.center_of_mass(fpa2), (np.asarray(fpa2.shape) - 1) / 2, rtol=0.03, atol=2e-5)
         else:
             np.testing.assert_allclose(scipy.ndimage.center_of_mass(fpa2), (np.asarray(fpa2.shape) - 1) / 2, 1e-5)
@@ -240,7 +233,6 @@ def test_target_centroid_polar():
     as whole numbers and edges as X.5.
     """
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
     ssp['sim']['spacial_osf'] = 3
@@ -278,7 +270,6 @@ def test_arcsec():
     as whole numbers and edges as X.5.
     """
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
     ssp['sim']['spacial_osf'] = 3
@@ -313,7 +304,6 @@ def test_arcsec():
 
 def test_poppy():
 
-    configure_eager()
 
     queue = MultithreadedTaskQueue()
 
@@ -377,7 +367,6 @@ def test_render_modes():
     as whole numbers and edges as X.5.
     """
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
 
@@ -454,7 +443,7 @@ def test_render_modes():
     # print(scipy.ndimage.center_of_mass(fpa_conv_star_0 + fpa_conv_targ_0))
     # print(scipy.ndimage.center_of_mass(fpa_conv_star_2 + fpa_conv_targ_2))
 
-    if is_tensorflow_running_on_cpu():
+    if is_running_on_cpu():
         np.testing.assert_allclose(fpa_conv_star_0 + fpa_conv_targ_0, fpa_conv_star_2 + fpa_conv_targ_2, rtol=222932.27, atol=8.6796875)
         np.testing.assert_allclose(fpa_conv_star_1, fpa_conv_star_3, rtol=222932.27, atol=8.6796875)
     else:
@@ -464,7 +453,6 @@ def test_render_modes():
 
 def test_default_point_rendering_matches_bilinear_no_noise_photometry_and_centroid():
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
     ssp['sim'].pop('point_rendering', None)
@@ -606,7 +594,7 @@ def test_written_sequence_uses_simulated_exposure_boundaries(tmp_path, track_mod
             assert hdr['TIMESYS'] == 'UTC'
             assert hdr['EXPTIME'] == hdr['EXPOSURE'] == 2.5
             modes.append(hdr['TRKMODE'])
-            np.testing.assert_array_equal(science.data, reference[index][0])
+            np.testing.assert_array_equal(science.data, host(reference[index][0]))
         annotation = json.loads((tmp_path / 'sequence' / 'Annotations' / (filename.stem + '.json')).read_text())
         metadata = annotation['data']['metadata']
         assert metadata['exposure_start'] == hdr['DATE-OBS']
@@ -634,7 +622,6 @@ def _load_debug_frame(dirname, name, frame=0):
 
 
 def test_phase_nearest_requires_epsf_mode():
-    configure_eager()
 
     ssp = _small_no_noise_target_config('fftconv2p')
     ssp['sim']['point_rendering'] = 'phase_nearest'
@@ -666,7 +653,6 @@ def test_parse_render_size_accepts_full_string_and_validates_tiles():
 
 
 def test_render_size_full_string_matches_absent_render_size_for_fft_and_epsf():
-    configure_eager()
 
     for mode in ('fftconv2p', 'epsf'):
         ssp_default = _small_no_noise_target_config(mode)
@@ -696,7 +682,6 @@ def test_render_size_full_string_matches_absent_render_size_for_fft_and_epsf():
 
 def test_epsf_mode_pipeline_smoke_debug_output():
 
-    configure_eager()
 
     ssp = config.load_json('./tests/config_static.json')
     ssp['sim']['mode'] = 'epsf'
@@ -749,7 +734,6 @@ def test_epsf_mode_pipeline_smoke_debug_output():
 
 def test_epsf_crop_auto_runtime_matches_full_with_metadata(tmp_path):
 
-    configure_eager()
 
     ra = 279.23410832
     dec = 38.78299311
@@ -842,7 +826,6 @@ def test_epsf_crop_auto_runtime_matches_full_with_metadata(tmp_path):
 
 def test_epsf_crop_manual_runtime_threshold_mv_counts(tmp_path):
 
-    configure_eager()
 
     ra = 279.23410832
     dec = 38.78299311
@@ -1092,7 +1075,7 @@ def test_epsf_lut_cache_uses_render_mode_specific_key(tmp_path):
 
     lut = np.arange(3 * 3 * 5 * 5, dtype=np.float32).reshape([3, 3, 5, 5])
     _save_epsf_lut_cache(cache_param, lut)
-    cached = _load_epsf_lut_cache(cache_param).numpy()
+    cached = _load_epsf_lut_cache(cache_param).numpy(force=True)
     np.testing.assert_array_equal(cached, lut)
 
     ssp['sim']['epsf']['kernel_size'] = 7
@@ -1175,7 +1158,7 @@ def test_auto_temporal_osf_uses_detector_rule_only_for_native_epsf(sim_mode, fal
         3,
         sim_mode=sim_mode,
         fallback_to_fft_for_models=fallback_to_fft_for_models,
-    ).numpy()
+    ).numpy(force=True)
 
     assert(t_osf == expected)
 
@@ -1183,7 +1166,6 @@ def test_auto_temporal_osf_uses_detector_rule_only_for_native_epsf(sim_mode, fal
 @pytest.mark.parametrize('star_render_mode', ['transform', 'streak'])
 def test_epsf_pipeline_cache_hit_skips_psf_generation(tmp_path, star_render_mode):
 
-    configure_eager()
 
     ssp = _small_no_noise_target_config('epsf')
     ssp['sim']['epsf'] = {
@@ -1219,7 +1201,6 @@ def test_epsf_pipeline_cache_hit_skips_psf_generation(tmp_path, star_render_mode
 @pytest.mark.parametrize('fallback_to_fft_for_models', [False, True], ids=['native', 'fallback-flag'])
 def test_epsf_native_stars_land_on_catalog_with_fftconv2p_flux_runtime(tmp_path, fallback_to_fft_for_models):
 
-    configure_eager()
 
     ra = 279.23410832
     dec = 38.78299311
@@ -1310,7 +1291,6 @@ def test_epsf_native_stars_land_on_catalog_with_fftconv2p_flux_runtime(tmp_path,
 
 def test_epsf_native_star_streak_preserves_flux_and_shifts_after_first_frame(tmp_path):
 
-    configure_eager()
 
     ra = 279.23410832
     dec = 38.78299311
@@ -1370,7 +1350,6 @@ def test_epsf_native_star_streak_preserves_flux_and_shifts_after_first_frame(tmp
 
 def test_epsf_modeled_target_fallback_keeps_fft_sampling_and_per_source_stars():
 
-    configure_eager()
 
     ssp = _small_no_noise_target_config('epsf')
     ssp['sim']['spacial_osf'] = 3
@@ -1404,7 +1383,8 @@ def test_epsf_modeled_target_fallback_keeps_fft_sampling_and_per_source_stars():
 
     def render(sim):
         np.random.seed(42)
-        return next(image_generator(sim, with_meta=True))
+        frame = next(image_generator(sim, with_meta=True))
+        return {i: host(frame[i]) for i in (4, 5)}
 
     with deterministic_ops():
         expected, actual = render(control), render(ssp)
@@ -1419,7 +1399,6 @@ def test_epsf_modeled_target_fallback_keeps_fft_sampling_and_per_source_stars():
 
 def test_piecewise():
 
-    configure_eager()
 
     # TODO make this test more thorough
     ssp = config.load_json('./tests/config_piecewise.json')
@@ -1432,7 +1411,6 @@ def test_piecewise():
 
 def test_model():
 
-    configure_eager()
 
     # TODO make this test more thorough
     ssp = config.load_json('./tests/config_pipeline.json')
@@ -1445,7 +1423,6 @@ def test_model():
 
 def test_none():
 
-    configure_eager()
 
     # TODO make this test more thorough
     ssp = config.load_json('./tests/config_none.json')
@@ -1458,7 +1435,6 @@ def test_none():
 
 def test_crop():
 
-    configure_eager()
 
     # TODO make this test more thorough
     ssp = config.load_json('./tests/config_piecewise.json')

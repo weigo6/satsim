@@ -23,13 +23,14 @@ Run an EO simulation on GPU 0:
 $ satsim --debug INFO run --device 0 --mode eager --output_dir output/ input/config.json
 ```
 
-The CLI accepts `.json` and `.yml` files. The only supported TensorFlow
-backend mode is currently `eager`.
+The PyTorch renderer accepts JSON and YAML files and runs in eager mode.
+Use `--device auto` (default) to prefer CUDA when available. Use `cpu` to
+force CPU execution or `cuda:0` to require the first visible GPU.
 
 ### Parallel Runs
 
 Use `--jobs` to run multiple SatSim processes per selected GPU. The total
-process count is `jobs * number_of_devices`.
+process count is capped at `min(samples, jobs * number_of_devices)`.
 
 ```bash
 # Three processes on GPU 0.
@@ -44,7 +45,7 @@ $ satsim --debug INFO run --jobs 4 --memory 7000 --device 0,1,2,3 --mode eager -
 
 Additional processes can improve throughput by increasing GPU utilization, but
 each process needs its own memory allocation. If the allocation is too small or
-the card is overcommitted, TensorFlow will fail with memory-related errors.
+the card is overcommitted, PyTorch may fail with memory-related errors.
 
 ### Analytical Dispatch
 
@@ -89,7 +90,7 @@ transformed = transform(copy.deepcopy(ssp), "input")
 run_dir = gen_images(transformed, output_dir="output/")
 
 for frame in image_generator(transformed, with_meta=False, num_sets=1):
-    # frame is a TensorFlow tensor containing one rendered frame.
+    # frame is a PyTorch tensor containing one rendered frame.
     pass
 ```
 
@@ -321,12 +322,8 @@ image-plane target:
   exposure-bin midpoint sample, and stars with exactly zero rotation and
   translation and no distortion use one sample. `fft` is accepted as a legacy
   alias for `streak`.
-  Moving native ePSF stars on a GPU use a reusable TensorFlow deposition graph
-  in eager execution. The graph preserves the same samples, interpolation
-  and flux tiers, and permits one in-flight stamp batch to bound temporary
-  allocations. First use with new shapes/settings can take longer while the
-  graph is traced. CPU, existing graph execution, single-sample and target
-  rendering keep their existing paths; no configuration change is required.
+  Moving native ePSF stars are accumulated in batches using PyTorch on the
+  selected CUDA device. Initial CUDA setup can make the first frame slower.
 - `point_rendering`: `bilinear` is the default and preserves sub-pixel point
   centroids by distributing fractional sources over neighboring oversampled
   pixels. Use `floor` to preserve legacy integer-pixel deposition behavior.
@@ -351,12 +348,8 @@ image-plane target:
   entries automatically to remove odd-width FFT registration bias and errors
   from older CPU FFT implementations. Tables are rebuilt on every device
   because a table generated on an affected CPU can later be loaded on a GPU.
-  TensorFlow versions before 2.15 use double-precision CPU FFT arithmetic
-  internally while keeping the requested output dtype. This fixes flux errors
-  and below-bias pixels in noiseless positive scenes, with additional CPU FFT
-  workspace and execution cost. Default single-precision GPU and TensorFlow
-  2.15+ CPU FFT arithmetic are unchanged. Explicit `float64` real-FFT requests
-  now use double precision instead of being silently reduced to `float32`.
+  FFT convolution uses `torch.fft` with explicit output sizes for odd-width
+  images. Real-valued FFTs support both float32 and float64.
   `normalize` defaults to `false` so finite ePSF kernels do not boost
   photometry when energy falls outside the stamp; set it to `true` only when
   each cropped stamp should be forced to unit flux. `batch_element_budget`
@@ -382,17 +375,9 @@ image-plane target:
   path. Cropped tiers are applied to stars only; targets keep the full kernel.
   Per-frame tier thresholds, source counts, wing/loss candidate bounds, and
   the binding criterion are recorded in frame metadata under `epsf.crop`.
-  Eager renders whose star tensors are all on the CPU accumulate ePSF stars
-  with a compiled, single-threaded float64 kernel instead of the TensorFlow
-  scatter, and return the image in its original dtype. GPU and graph renders
-  keep TensorFlow. The first CPU render compiles the kernel and caches it on
-  disk for later processes. When CPU-only ePSF renders run in parallel or in a
-  CPU-limited container, set `TF_NUM_INTRAOP_THREADS=1` and get parallelism
-  from separate render processes; this still applies to target deposition and
-  the other TensorFlow work. The TensorFlow stamp scatter gives each thread a
-  range of output pixels and every thread reads all of the updates, so extra
-  intra-op threads add CPU time without making it faster. TensorFlow sizes its
-  default thread pool to the host's cores, not to a container's CPU limit.
+  CPU ePSF star rendering uses a compiled float64 accumulator when eligible
+  and returns the requested image dtype. CUDA rendering uses PyTorch scatter
+  operations. Tune `OMP_NUM_THREADS` when running many processes.
 - `star_catalog_query_mode`: `frame` refreshes catalog stars every frame;
   `at_start` queries once.
 - `apply_star_wrap_around`: repeats stars as they drift through the padded
@@ -731,7 +716,7 @@ SatSim supports two broad geometry modes:
 `geometry.stars.mode` supports:
 
 - `bins`: procedurally sample stars from magnitude-density bins.
-- `sstr7`: query an SSTR7 catalog from `path`.
+- `sstr7`: query an SSTR7 catalog from `path`. If omitted, SatSim checks `SATSIM_SSTR7_PATH`, then `share/sstrc7` and finally `/workspace/share/sstrc7`.
 - `csv`: query a CSV star catalog from `path`.
 - `none`: render no stars.
 
@@ -1440,29 +1425,23 @@ errors or cross-pair covariance. The bundled ISS example validates config,
 visibility, timing, measurement generation, and output flow; it is not an
 orbit-determination closure test.
 
-## TensorFlow Data Augmentation
+## PyTorch Data Augmentation
 
-SatSim can inject synthetic targets into TensorFlow datasets. The augmentation
-path adds a generated SatSim frame to the input image and appends new synthetic
-target boxes that pass the configured SNR threshold.
+`augment_satnet_with_satsim` returns a PyTorch `IterableDataset` and renders
+on the image device. Each input record contains an HWC single-channel image,
+padded boxes with a class ID in column five, a filename and an annotation.
+Provide a configuration matching the image dimensions. Synthetic boxes are
+appended to empty rows when the SNR exceeds the chosen threshold.
 
-```python
-import tensorflow as tf
+~~~python
+import torch
 from satsim import load_json
 from satsim.dataset.augment import augment_satnet_with_satsim
 
-satsim_params = load_json("input/augmentation_config.json")
-
-dataset = tf.data.TFRecordDataset("/path/to/tfrecords")
-dataset = augment_satnet_with_satsim(
-    dataset,
-    satsim_params,
-    prob=0.5,
-    rn=9.0,
-    min_snr=2.0,
-    box_pad=10,
-)
-```
+config = load_json("tests/config_static.json")
+records = [(torch.zeros((400, 600, 1)), torch.zeros((100, 5)), "input.fits", {})]
+dataset = augment_satnet_with_satsim(records, config, prob=0.5, rn=9.0, min_snr=2.0)
+~~~
 
 ## Common Notes
 

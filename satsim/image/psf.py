@@ -2,7 +2,7 @@ from __future__ import division, print_function, absolute_import
 
 from astropy import units as u
 import math
-import tensorflow as tf
+import torch
 from scipy.special import erfinv
 import numpy as np
 
@@ -22,7 +22,7 @@ def eod_to_sigma(eod, osf):
     return osf / (2.0 * math.sqrt(2.0) * erfinv(math.sqrt(eod)))
 
 
-def gen_gaussian(height, width, sigma, dtype=tf.float32):
+def gen_gaussian(height, width, sigma, dtype=torch.float32):
     """Generate a 2D Gaussian point spread function (PSF).
 
     Examples::
@@ -35,7 +35,7 @@ def gen_gaussian(height, width, sigma, dtype=tf.float32):
         height: `int`, height of the output PSF.
         width: `int`, width of the output PSF.
         sigma: `float`, the standard deviation of the Gaussian.
-        dtype: `tf.dtype`, Defaults to `tf.float32`.
+        dtype: `torch.dtype`, Defaults to `torch.float32`.
 
     Returns:
         A `Tensor`, the 2D Gaussian PSF with the shape `[height,width]`
@@ -43,16 +43,9 @@ def gen_gaussian(height, width, sigma, dtype=tf.float32):
     escale = 1.0 / ( 2.0 * sigma * sigma)
     gscale = escale / math.pi
 
-    r = tf.cast(height, tf.float32) / 2.0 - 0.5
-    c = tf.cast(width, tf.float32) / 2.0 - 0.5
-
-    rr = tf.range(-r, r + 1, delta=1, dtype=dtype)
-    cc = tf.range(-c, c + 1, delta=1, dtype=dtype)
-
-    ccc = tf.reshape(tf.tile(cc, [height]), [height, width])
-    rrr = tf.transpose(tf.reshape(tf.tile(rr, [width]), [width, height]))
-
-    return tf.exp(-(ccc * ccc + rrr * rrr) * escale) * gscale
+    rrr = torch.arange(height, dtype=dtype)[:, None] - (height - 1) / 2
+    ccc = torch.arange(width, dtype=dtype)[None, :] - (width - 1) / 2
+    return torch.exp(-(ccc * ccc + rrr * rrr) * escale) * gscale
 
 
 def gen_from_poppy(optical_system, wavelengths=[600e-9], weights=[1]):

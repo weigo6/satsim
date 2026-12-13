@@ -7,7 +7,7 @@ import numpy as np
 
 from satsim.geometry.wcs import get_min_max_ra_dec
 
-DEFAULT_SSTR7_PATH = os.environ['SATSIM_SSTR7_PATH'] if 'SATSIM_SSTR7_PATH' in os.environ else '/workspace/share/sstrc7'
+DEFAULT_SSTR7_PATH = os.environ.get('SATSIM_SSTR7_PATH', 'share/sstrc7' if os.path.isdir('share/sstrc7') else '/workspace/share/sstrc7')
 RECORD_LEN = 30
 RECORD_LEN_BYTES = RECORD_LEN * 2
 

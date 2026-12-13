@@ -263,7 +263,7 @@ def array_stats(values):
 
 def _as_cloud_array(value, shape):
     if hasattr(value, 'numpy'):
-        value = value.numpy()
+        value = value.detach().cpu().numpy()
     array = np.asarray(value, dtype=np.float32)
     if array.shape == ():
         return np.full(shape, float(array), dtype=np.float32)

@@ -5,12 +5,11 @@ flux-tier selection in NumPy without calling production helpers. Render cases
 run once per star accumulator and check which one ran; the ``cpu`` cases render
 under a CPU device scope so they also run on GPU hosts.
 """
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import numpy as np
 import pytest
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 
 from satsim.image.epsf import add_epsf_counts, build_epsf_lut, transform_and_add_epsf
 from satsim.image.render import render_epsf
@@ -30,8 +29,8 @@ def optics():
         x -= (size - 1) / 2
         psf = np.exp(-((y / 2.1) ** 2 + (x / 2.7) ** 2) / 2)
         psf += 0.13 * np.exp(-(((y - 3.2) / 1.8) ** 2 + ((x + 2.3) / 2.2) ** 2) / 2)
-        with tf.device('/CPU:0'):
-            psf = tf.constant((psf / psf.sum()).astype(np.float32))
+        with torch.device('cpu'):
+            psf = tensor((psf / psf.sum()).astype(np.float32))
             result[parity] = (psf, build_epsf_lut(psf, OSF, 7))
     return result
 
@@ -41,7 +40,7 @@ def star_mode(request):
     return request.param
 
 
-@pytest.fixture(params=['tensorflow', 'cpu'], ids=['tensorflow', 'cpu'])
+@pytest.fixture(params=['torch', 'cpu'], ids=['torch', 'cpu'])
 def accumulator(request):
     return request.param
 
@@ -56,7 +55,7 @@ def test_direct_bilinear_lookup_matches_independent_reference():
 
     expected = float64_midpoint_bilinear_reference(
         lut, rows, cols, flux, shape=(9, 9), pad=0, samples=1, start=0, end=0, velocity=(0, 0))
-    actual = add_epsf_counts(tf.zeros((9, 9)), rows, cols, flux, tf.constant(lut), OSF).numpy()
+    actual = add_epsf_counts(torch.zeros((9, 9)), rows, cols, flux, tensor(lut), OSF).numpy(force=True)
 
     assert_equivalent(actual, expected, float(flux.sum()))
 
@@ -105,13 +104,13 @@ def test_nonuniform_star_motion_matches_reference(optics, star_mode, accumulator
 def test_off_frame_optical_wings_are_deposited(optics, star_mode, accumulator, row):
     psf, lut = optics['odd']
     scene = dict(shape=(24, 24), pad=0, start=2, end=5, samples=37, velocity=(0, 0.2))
-    expected = float64_midpoint_bilinear_reference(lut.numpy(), [row], [30.75], [200], **scene)
+    expected = float64_midpoint_bilinear_reference(lut.numpy(force=True), [row], [30.75], [200], **scene)
     assert expected.sum() > 0
 
     with routed(accumulator):
         filtered = transform_and_add_epsf(
-            tf.zeros((24, 24)), [row], [30.75], [200], 2., 5., 37, 0., [0., 0.2], lut, OSF,
-            accumulator=accumulator).numpy()
+            torch.zeros((24, 24)), [row], [30.75], [200], 2., 5., 37, 0., [0., 0.2], lut, OSF,
+            accumulator=accumulator).numpy(force=True)
     rendered, _ = _render(psf, lut, [row], [30.75], [200], star_mode, accumulator, **scene)
 
     assert_equivalent(filtered, expected, 200)
@@ -127,7 +126,7 @@ def test_rotating_arc_enters_frame_between_outside_endpoints(optics, star_mode, 
     row = center + radius * np.cos(start_angle)
     col = center + radius * np.sin(start_angle)
     scene = dict(shape=(24, 24), pad=0, start=0, end=1, samples=37, velocity=(0, 0), rotation=sweep)
-    expected = float64_midpoint_bilinear_reference(lut.numpy(), [row], [col], [500], **scene)
+    expected = float64_midpoint_bilinear_reference(lut.numpy(force=True), [row], [col], [500], **scene)
     assert expected.sum() > 0
 
     actual, _ = _render(psf, lut, [row], [col], [500], star_mode, accumulator, **scene)
@@ -163,33 +162,32 @@ def test_target_pixels_are_bitwise_independent_of_star_mode(optics, accumulator,
     assert_renders_match(render_pair, float(np.sum(scene['targets'][2])))
 
 
-def test_graph_rendering_uses_tensorflow(optics, star_mode):
+def test_rendering_matches_reference(optics, star_mode):
     psf, lut = optics['odd']
     rows, cols, flux = [36.2, 70.9], [40.7, 82.1], [20., 2000.]
 
-    def graph_image(star_accumulator):
-        return tf.function(lambda: render_epsf(
+    def render_image(star_accumulator):
+        return render_epsf(
             96, 96, 120, 120, 12, 12, OSF, lut, [], [], [], rows, cols, flux,
             2., 5., 7, 0.013, [0.41, -0.73], psf_os=psf, star_render_mode=star_mode,
-            star_accumulator=star_accumulator)[0])()
+            star_accumulator=star_accumulator)[0]
 
     expected = float64_midpoint_bilinear_reference(
-        lut.numpy(), rows, cols, flux, start=2, end=5, samples=7, rotation=0.013)
-    with routed('tensorflow'):
-        actual = graph_image('auto').numpy()
-    assert_equivalent(actual, expected, sum(flux))
-    with pytest.raises(ValueError, match='eager execution'):
-        graph_image('cpu')
+        lut.numpy(force=True), rows, cols, flux, start=2, end=5, samples=7, rotation=0.013)
+    for accumulator in ['torch', 'cpu']:
+        with routed(accumulator):
+            actual = render_image(accumulator).numpy(force=True)
+        assert_equivalent(actual, expected, sum(flux))
 
 
 def _check_scene(psf, lut, star_mode, accumulator, rows, cols, flux, **scene):
     offset = _support_offset(psf)
-    expected = float64_midpoint_bilinear_reference(lut.numpy(), rows, cols, flux, offset=offset, **scene)
+    expected = float64_midpoint_bilinear_reference(lut.numpy(force=True), rows, cols, flux, offset=offset, **scene)
     actual, _ = _render(psf, lut, rows, cols, flux, star_mode, accumulator, **scene)
     assert_equivalent(actual, expected, float(np.sum(flux)))
     if len(rows) > 1:
         for row, col, count in zip(rows, cols, flux):
-            isolated = float64_midpoint_bilinear_reference(lut.numpy(), [row], [col], [count], offset=offset, **scene)
+            isolated = float64_midpoint_bilinear_reference(lut.numpy(force=True), [row], [col], [count], offset=offset, **scene)
             measured, _ = _render(psf, lut, [row], [col], [count], star_mode, accumulator, **scene)
             assert_equivalent(measured, isolated, float(count))
 
@@ -210,4 +208,4 @@ def _render(psf, lut, rows, cols, flux, star_mode, accumulator, shape=(32, 32), 
             psf_os=psf, psf_support_shape=psf_support_shape, star_render_mode=star_mode,
             epsf_crop=crop, star_position_transform=quadratic_warp if warp else None,
             star_accumulator=accumulator)
-    return result[0].numpy(), result[1].numpy()
+    return result[0].numpy(force=True), result[1].numpy(force=True)

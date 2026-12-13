@@ -1,11 +1,13 @@
 from __future__ import division, print_function, absolute_import
 
-import tensorflow as tf
+import torch
+from torch.nn import functional as F
+from satsim.util.system import tensor
 
 from satsim.image import crop
 
 
-def conv2(x, y, pad=32, dtype=tf.float32):
+def conv2(x, y, pad=32, dtype=torch.float32):
     """Convolve two 2-dimensional arrays with traditional convolution.
 
     Args:
@@ -16,16 +18,9 @@ def conv2(x, y, pad=32, dtype=tf.float32):
         A `Tensor`, The 2D tensor containing the approximate discrete linear
         convolution of x with y.
     """
-    x = tf.cast(x,dtype=dtype)
-    y = tf.cast(y,dtype=dtype)
-    (w, h) = (tf.shape(x)[0], tf.shape(x)[1])
-
-    x = tf.pad(x, [[pad,pad],[pad,pad]])
-    x = tf.reshape(x, [1, tf.shape(x)[0], tf.shape(x)[1], 1])
-
-    y = tf.reshape(y, [tf.shape(y)[0], tf.shape(y)[1], 1, 1])
-
-    out = tf.squeeze(tf.nn.conv2d(x, y[::-1, ::-1, :, :], [1,1,1,1], 'SAME'))
-    out = crop(out, pad - 1, pad, w, h)
-
-    return out
+    x = tensor(x, dtype)
+    y = tensor(y, dtype, device=x.device)
+    h, w = x.shape
+    x = F.pad(x, (pad,) * 4)
+    out = F.conv2d(x[None, None], y.flip((0, 1))[None, None], padding='same')
+    return crop(out[0, 0], pad - 1, pad, h, w)

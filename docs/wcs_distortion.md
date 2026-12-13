@@ -83,7 +83,7 @@ integer centers, boresight, normalization and oversampling. `test_distortion_pro
 checks projection/render/centroid/FITS agreement for quadratic and cubic models,
 all flips, crop, RA wrap, multiple oversampling factors and FFT/ePSF.
 `test_distortion.py` covers sampled motion, source entry, annotations, flux,
-TensorFlow graph execution, catalog bounds and export failures.
+PyTorch tensor execution, catalog bounds and export failures.
 
 Use `benchmarks/distortion/benchmark.py` for the direct-mapping measurement. See the
 [benchmark index](https://github.com/ssc-ai/satsim/blob/r0.27.0/benchmarks/README.md) for recorded results and their scope.

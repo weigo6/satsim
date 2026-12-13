@@ -1,6 +1,4 @@
 """Tests for `satsim.image.` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 from collections import OrderedDict
 from datetime import datetime
@@ -8,7 +6,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 import tifffile
-import tensorflow as tf
+import torch
 
 from satsim.geometry.draw import gen_line
 from satsim.io.satnet import init_annotation, set_frame_annotation, write_frame
@@ -17,7 +15,7 @@ from satsim.io.satnet import init_annotation, set_frame_annotation, write_frame
 def test_annotation_pixels_use_containing_detector_pixel():
     h = 10
     w = 10
-    snr = tf.reshape(tf.range(h * w, dtype=tf.float32), [h, w])
+    snr = torch.reshape(torch.arange(h * w, dtype=torch.float32), [h, w])
     pix = {
         'rr': np.array([4.0]),
         'cc': np.array([6.0]),

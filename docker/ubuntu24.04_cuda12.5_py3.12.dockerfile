@@ -22,16 +22,16 @@ ENV LANG='en_US.UTF-8' LANGUAGE='en_US:en' LC_ALL='en_US.UTF-8'
 # upgrade pip
 RUN python3 -m pip config set global.break-system-packages true
 
-# install tensorflow that works with installed cuda version
-RUN pip3 --no-cache-dir install tensorflow[and-cuda]~=2.19.0
+# PyTorch wheels bundle the CUDA runtime.
+RUN pip3 --no-cache-dir install torch==2.10.0 --index-url https://download.pytorch.org/whl/cu128
 
 # copy wheel file
 ENV SATSIM_VERSION='0.27.2'
-COPY dist/satsim-0.27.2-py2.py3-none-any.whl /tmp
+COPY dist/satsim-*.whl /tmp/
 
 # install satsim wheel file together with jupyterlab so dependency compatibility are resolved
 RUN pip3 --no-cache-dir install \
-        tmp/satsim-0.27.2-py2.py3-none-any.whl \
+        /tmp/satsim-*.whl \
         jupyterlab \
         scikit-learn \
         virtualenv
@@ -54,7 +54,6 @@ COPY docs/_build/html/ /workspace/docs/
 
 # other env
 ENV SHELL=/bin/bash
-ENV TF_CPP_MIN_LOG_LEVEL=1
 ENV LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:/usr/local/cuda/lib64
 
 # expose jupyter lab

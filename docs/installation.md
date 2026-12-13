@@ -1,60 +1,25 @@
-```{highlight} shell
+# Install the PyTorch port
+
+Use this checkout in an isolated Python 3.11 environment. For the tested
+Windows NVIDIA configuration, run the following commands from the project root.
+
+```powershell
+uv venv --python 3.11 .venv
+uv pip install --python .\.venv\Scripts\python.exe torch==2.10.0 --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python .\.venv\Scripts\python.exe -e '.[test]'
+.\.venv\Scripts\satsim.exe run --device cuda:0 --output_dir output tests/config_static.json
 ```
 
-# Installation
+For a CPU installation, select the CPU wheel in a fresh virtual environment.
 
-## Stable Release
-
-To install SatSim:
-
-```console
-$ pip3 install satsim
+```bash
+python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -e '.[test]'
+satsim run --device cpu --output_dir output tests/config_static.json
 ```
 
-Or build python wheel file from [GitHub releases]:
-
-Then run this command in your terminal from the location of the python wheel
-file.
-
-```console
-$ pip3 install satsim-VERSION-py2.py3-none-any.whl
-```
-
-If you don't have [pip] installed, this [Python installation guide] can guide
-you through the process.
-
-## From Sources
-
-The sources for SatSim can be downloaded from the [GitHub repo].
-
-You can either clone the repository:
-
-```console
-$ git -c clone https://github.com/ssc-ai/satsim.git
-```
-
-Or download the [tarball]:
-
-```console
-$ curl -k -OL https://github.com/ssc-ai/satsim/archive/refs/heads/master.zip
-```
-
-Once you have a copy of the source, change directory into SatSim and install
-it with:
-
-```console
-$ python3 setup.py install -or- make install (may require sudo or --user)
-```
-
-If you will be modifying code (see contributing page for more details), you
-should install with:
-
-```console
-$ python3 setup.py develop -or- make develop
-```
-
-[github releases]: https://github.com/ssc-ai/satsim/releases
-[github repo]: https://github.com/ssc-ai/satsim.git
-[pip]: https://pip.pypa.io
-[python installation guide]: http://docs.python-guide.org/en/latest/starting/installation/
-[tarball]: https://github.com/ssc-ai/satsim/archive/refs/heads/master.zip
+The test extra installs pytest and jsonschema. For a simulation without test
+dependencies, install the local project with `-e .`. The upstream PyPI package
+uses a different backend. For SSTR7, set `SATSIM_SSTR7_PATH` to the directory
+containing `sstrc.acc` before starting SatSim. See `WINDOWS_PYTORCH.md` in
+the repository root for the full catalog example and benchmark commands.

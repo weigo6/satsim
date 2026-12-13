@@ -1,9 +1,7 @@
 """Tests for `satsim.image.fpa` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import numpy as np
-import tensorflow as tf
+import torch
 
 from satsim.dataset.augment import augment_satnet_with_satsim
 
@@ -11,9 +9,9 @@ from satsim.dataset.augment import augment_satnet_with_satsim
 def test_dataset_augment():
 
     def gen():
-        yield tf.zeros((512,512, 1), dtype=tf.float32), tf.zeros((100,5), dtype=tf.float32), 'none', 'none'
+        yield torch.zeros((512,512, 1), dtype=torch.float32), torch.zeros((100,5), dtype=torch.float32), 'none', 'none'
 
-    ds = tf.data.Dataset.from_generator(gen, output_types=(tf.float32, tf.float32, tf.string, tf.string))
+    ds = list(gen())
 
     ssp = {
         "version": 1,
@@ -81,10 +79,10 @@ def test_dataset_augment():
 
     data_satsim = augment_satnet_with_satsim(ds, ssp, prob=1.0)
 
-    for i, b, f, a in data_satsim.skip(0).take(1):
+    for i, b, f, a in data_satsim:
 
-        img = tf.squeeze(i).numpy()
-        bb = b.numpy()
+        img = torch.squeeze(i).numpy(force=True)
+        bb = b.numpy(force=True)
 
         # The noiseless pre-A/D target contains 184.7226 pe on both CPU and
         # GPU. After convolution, dividing by the 1.5 pe/DN gain and flooring
@@ -114,10 +112,10 @@ def test_dataset_augment():
 
     data_satsim = augment_satnet_with_satsim(ds, ssp, prob=0.0)
 
-    for i, b, f, a in data_satsim.skip(0).take(1):
+    for i, b, f, a in data_satsim:
 
-        img = tf.squeeze(i).numpy()
-        bb = b.numpy()
+        img = torch.squeeze(i).numpy(force=True)
+        bb = b.numpy(force=True)
 
         assert(int(np.sum(img)) == 0)
         np.testing.assert_array_equal(bb[0], [0, 0, 0, 0, 0])

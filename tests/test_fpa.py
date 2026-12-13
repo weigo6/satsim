@@ -1,16 +1,12 @@
 """Tests for `satsim.image.fpa` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import numpy as np
 import pytest
-import tensorflow as tf
+import torch
 
 from satsim.image.fpa import downsample, crop, analog_to_digital, mv_to_pe, pe_to_mv, add_counts, transform_and_add_counts, add_patch
 from satsim.geometry.transform import apply_wrap_around
-from satsim.util import configure_eager
 
-configure_eager()
 
 
 def _centroid(image):
@@ -25,32 +21,32 @@ def test_downsample():
     osf = 5
     h = 400
     w = 800
-    a = tf.ones([h,w])
+    a = torch.ones([h,w])
 
     b = downsample(a, osf)
 
     hds = 80
     wds = 160
     na = osf * osf
-    np.testing.assert_array_equal(b.numpy(), np.ones([hds,wds]) * na)
+    np.testing.assert_array_equal(b.numpy(force=True), np.ones([hds,wds]) * na)
 
     c = downsample(a, osf, method='pool')
-    np.testing.assert_array_equal(c.numpy(), np.ones([hds,wds]) * na)
+    np.testing.assert_array_equal(c.numpy(force=True), np.ones([hds,wds]) * na)
 
 
 def test_downsample_block_sum():
 
-    a = tf.reshape(tf.range(16, dtype=tf.float32), [4, 4])
+    a = torch.reshape(torch.arange(16, dtype=torch.float32), [4, 4])
 
     b = downsample(a, 2, method='block_sum')
 
-    np.testing.assert_array_equal(b.numpy(), np.array([
+    np.testing.assert_array_equal(b.numpy(force=True), np.array([
         [10.0, 18.0],
         [42.0, 50.0],
     ]))
 
-    with pytest.raises(tf.errors.InvalidArgumentError):
-        downsample(tf.ones([5, 4], dtype=tf.float32), 2, method='block_sum').numpy()
+    with pytest.raises(ValueError):
+        downsample(torch.ones([5, 4], dtype=torch.float32), 2, method='block_sum').numpy(force=True)
 
 
 def test_crop():
@@ -60,12 +56,12 @@ def test_crop():
     pr = 10
     pc = 20
 
-    a = tf.ones([h, w])
-    b = tf.pad(a, [[pr,pr],[pc,pc]])
+    a = torch.ones([h, w])
+    b = torch.nn.functional.pad(a, (pc,pc,pr,pr))
 
     c = crop(b, pr, pc, h, w)
 
-    np.testing.assert_array_equal(a.numpy(), c.numpy())
+    np.testing.assert_array_equal(a.numpy(force=True), c.numpy(force=True))
 
 
 def test_analog_to_digital():
@@ -78,7 +74,7 @@ def test_analog_to_digital():
     w = 512
     s = [h,w]
 
-    a = tf.ones(s) * 100000
+    a = torch.ones(s) * 100000
 
     # check conversion
     b = analog_to_digital(a, gain, max_val)
@@ -91,17 +87,17 @@ def test_analog_to_digital():
     np.testing.assert_array_equal(c, np.ones(s) * (2 ** bits - 1))
 
     # check zeros
-    d = analog_to_digital(tf.zeros(s), gain, max_val)
+    d = analog_to_digital(torch.zeros(s), gain, max_val)
 
     np.testing.assert_array_equal(d, np.zeros(s))
 
     # check less than zero
-    e = analog_to_digital(tf.zeros(s) - 10, gain, max_val)
+    e = analog_to_digital(torch.zeros(s) - 10, gain, max_val)
 
     np.testing.assert_array_equal(e, np.zeros(s))
 
     # check bias
-    f = analog_to_digital(tf.zeros(s), gain, max_val, 100)
+    f = analog_to_digital(torch.zeros(s), gain, max_val, 100)
 
     np.testing.assert_array_equal(f, np.floor(np.ones(s) * 100))
 
@@ -132,28 +128,28 @@ def test_mv_to_pe():
 
 def test_add_counts():
 
-    a = tf.Variable(tf.zeros([500,500]))
+    a = torch.as_tensor(torch.zeros([500,500]))
 
     r = [5,10,20]
     c = [50,100,200]
     dn = [20.,20.,20.]
 
-    d = add_counts(a, r, c, dn).numpy()
+    d = add_counts(a, r, c, dn).numpy(force=True)
 
     # check energy conserved
-    assert(np.sum(a.numpy().flatten()) == 0.0)
+    assert(np.sum(a.numpy(force=True).flatten()) == 0.0)
     assert(np.sum(d.flatten()) == np.sum(dn))
 
     # check correct value in pixels
     for i in range(len(dn)):
         assert(d[r[i],c[i]] == dn[i])
 
-    a = tf.Variable(tf.zeros([500,500], dtype=tf.int32))
+    a = torch.as_tensor(torch.zeros([500,500], dtype=torch.int32))
 
-    d = add_counts(a, r, c, [20, 20, 20]).numpy()
+    d = add_counts(a, r, c, [20, 20, 20]).numpy(force=True)
 
     # check energy conserved
-    assert(np.sum(a.numpy().flatten()) == 0.0)
+    assert(np.sum(a.numpy(force=True).flatten()) == 0.0)
     assert(np.sum(d.flatten()) == np.sum(dn))
 
     # check correct value in pixels
@@ -163,9 +159,9 @@ def test_add_counts():
 
 def test_add_counts_floor_interpolation_preserves_legacy_behavior():
 
-    a = tf.Variable(tf.zeros([8, 8]))
+    a = torch.as_tensor(torch.zeros([8, 8]))
 
-    d = add_counts(a, [2.75], [3.25], [100.0], interpolation='floor').numpy()
+    d = add_counts(a, [2.75], [3.25], [100.0], interpolation='floor').numpy(force=True)
 
     assert(np.sum(d.flatten()) == 100.0)
     assert(d[2, 3] == 100.0)
@@ -174,9 +170,9 @@ def test_add_counts_floor_interpolation_preserves_legacy_behavior():
 
 def test_add_counts_bilinear_interpolation():
 
-    a = tf.Variable(tf.zeros([8, 8]))
+    a = torch.as_tensor(torch.zeros([8, 8]))
 
-    d = add_counts(a, [1.25], [2.75], [100.0], interpolation='bilinear').numpy()
+    d = add_counts(a, [1.25], [2.75], [100.0], interpolation='bilinear').numpy(force=True)
 
     np.testing.assert_allclose(d[1:3, 2:4], np.array([
         [18.75, 56.25],
@@ -189,9 +185,9 @@ def test_add_counts_bilinear_interpolation():
 
 def test_add_counts_bilinear_interpolation_integer_fpa_uses_floor_behavior():
 
-    a = tf.Variable(tf.zeros([8, 8], dtype=tf.int32))
+    a = torch.as_tensor(torch.zeros([8, 8], dtype=torch.int32))
 
-    d = add_counts(a, [1.25], [2.75], [100], interpolation='bilinear').numpy()
+    d = add_counts(a, [1.25], [2.75], [100], interpolation='bilinear').numpy(force=True)
 
     assert(np.sum(d.flatten()) == 100)
     assert(d[1, 2] == 100)
@@ -200,12 +196,12 @@ def test_add_counts_bilinear_interpolation_integer_fpa_uses_floor_behavior():
 
 def test_add_counts_bilinear_interpolation_multiple_points_preserves_flux_and_centroid():
 
-    a = tf.Variable(tf.zeros([16, 16]))
+    a = torch.as_tensor(torch.zeros([16, 16]))
     r = np.array([2.25, 6.50, 10.75])
     c = np.array([3.75, 7.25, 12.50])
     dn = np.array([100.0, 250.0, 400.0])
 
-    d = add_counts(a, r, c, dn, interpolation='bilinear').numpy()
+    d = add_counts(a, r, c, dn, interpolation='bilinear').numpy(force=True)
 
     np.testing.assert_allclose(np.sum(d), np.sum(dn), atol=1e-5)
     np.testing.assert_allclose(
@@ -217,9 +213,9 @@ def test_add_counts_bilinear_interpolation_multiple_points_preserves_flux_and_ce
 
 def test_add_counts_bilinear_interpolation_drops_out_of_bounds_weights():
 
-    a = tf.Variable(tf.zeros([4, 4]))
+    a = torch.as_tensor(torch.zeros([4, 4]))
 
-    d = add_counts(a, [-0.25], [0.25], [100.0], interpolation='bilinear').numpy()
+    d = add_counts(a, [-0.25], [0.25], [100.0], interpolation='bilinear').numpy(force=True)
 
     np.testing.assert_allclose(d[0, 0], 56.25)
     np.testing.assert_allclose(d[0, 1], 18.75)
@@ -230,7 +226,7 @@ def test_transform_and_add_counts():
 
     h = 8
     w = 6
-    a = tf.Variable(tf.zeros([h,w]))
+    a = torch.as_tensor(torch.zeros([h,w]))
 
     r = [1,5]
     c = [1,5]
@@ -239,7 +235,7 @@ def test_transform_and_add_counts():
     a1 = transform_and_add_counts(a, r, c, d, 0., 1., 1, 0., [1.,0.])
     a2 = transform_and_add_counts(a, r, c, d, 0., 1., 1, 0., [1.,0.], filter_out_of_bounds=False)
 
-    # print(a.numpy())
+    # print(a.numpy(force=True))
     # [[ 0.  0.  0.  0.  0.  0.]
     #  [ 0. 20.  0.  0.  0.  0.]
     #  [ 0.  0.  0.  0.  0.  0.]
@@ -250,22 +246,22 @@ def test_transform_and_add_counts():
     #  [ 0.  0.  0.  0.  0.  0.]]
 
     # check energy conserved
-    assert(np.sum(a1.numpy().flatten()) == np.sum(d))
-    assert(np.sum(a2.numpy().flatten()) == np.sum(d))
+    assert(np.sum(a1.numpy(force=True).flatten()) == np.sum(d))
+    assert(np.sum(a2.numpy(force=True).flatten()) == np.sum(d))
 
     # check correct values
-    assert(a1.numpy()[1,1] == 20)
-    assert(a1.numpy()[2,1] ==  0)
-    assert(a1.numpy()[5,5] == 20)
-    assert(a1.numpy()[6,5] ==  0)
-    assert(a2.numpy()[1,1] == 20)
-    assert(a2.numpy()[2,1] ==  0)
-    assert(a2.numpy()[5,5] == 20)
-    assert(a2.numpy()[6,5] ==  0)
+    assert(a1.numpy(force=True)[1,1] == 20)
+    assert(a1.numpy(force=True)[2,1] ==  0)
+    assert(a1.numpy(force=True)[5,5] == 20)
+    assert(a1.numpy(force=True)[6,5] ==  0)
+    assert(a2.numpy(force=True)[1,1] == 20)
+    assert(a2.numpy(force=True)[2,1] ==  0)
+    assert(a2.numpy(force=True)[5,5] == 20)
+    assert(a2.numpy(force=True)[6,5] ==  0)
 
     h = 8
     w = 6
-    a = tf.Variable(tf.zeros([h,w]))
+    a = torch.as_tensor(torch.zeros([h,w]))
 
     r = [1.5,5]
     c = [1.5,5]
@@ -273,7 +269,7 @@ def test_transform_and_add_counts():
 
     a = transform_and_add_counts(a, r, c, d, 0., 1., 4, 0., [2.,0.])
 
-#     print(a.numpy())
+#     print(a.numpy(force=True))
     # [[ 0.  0.  0.  0.  0.  0.]
     #  [ 0.  5.  0.  0.  0.  0.]
     #  [ 0. 10.  0.  0.  0.  0.]
@@ -284,20 +280,20 @@ def test_transform_and_add_counts():
     #  [ 0.  0.  0.  0.  0.  5.]]
 
     # check energy conserved
-    assert(np.sum(a.numpy().flatten()) == np.sum(d))
+    assert(np.sum(a.numpy(force=True).flatten()) == np.sum(d))
 
     # check correct values
-    assert(a.numpy()[1,1] ==  5)
-    assert(a.numpy()[2,1] == 10)
-    assert(a.numpy()[3,1] ==  5)
-    assert(a.numpy()[5,5] == 10)
-    assert(a.numpy()[6,5] ==  5)
-    assert(a.numpy()[7,5] ==  5)
+    assert(a.numpy(force=True)[1,1] ==  5)
+    assert(a.numpy(force=True)[2,1] == 10)
+    assert(a.numpy(force=True)[3,1] ==  5)
+    assert(a.numpy(force=True)[5,5] == 10)
+    assert(a.numpy(force=True)[6,5] ==  5)
+    assert(a.numpy(force=True)[7,5] ==  5)
 
 
 def test_transform_and_add_counts_bilinear_static_centroid_and_flux():
 
-    a = tf.Variable(tf.zeros([16, 16]))
+    a = torch.as_tensor(torch.zeros([16, 16]))
     r = np.array([4.25, 10.75])
     c = np.array([5.50, 12.125])
     dn = np.array([100.0, 300.0])
@@ -313,7 +309,7 @@ def test_transform_and_add_counts_bilinear_static_centroid_and_flux():
         0.0,
         [0.0, 0.0],
         interpolation='bilinear',
-    ).numpy()
+    ).numpy(force=True)
 
     np.testing.assert_allclose(np.sum(d), np.sum(dn), atol=1e-5)
     np.testing.assert_allclose(
@@ -325,7 +321,7 @@ def test_transform_and_add_counts_bilinear_static_centroid_and_flux():
 
 def test_transform_and_add_counts_bilinear_motion_conserves_flux():
 
-    a = tf.Variable(tf.zeros([20, 20]))
+    a = torch.as_tensor(torch.zeros([20, 20]))
 
     d = transform_and_add_counts(
         a,
@@ -338,7 +334,7 @@ def test_transform_and_add_counts_bilinear_motion_conserves_flux():
         0.0,
         [2.0, 1.0],
         interpolation='bilinear',
-    ).numpy()
+    ).numpy(force=True)
 
     np.testing.assert_allclose(np.sum(d), 500.0, atol=1e-5)
 
@@ -347,7 +343,7 @@ def test_wrap_around():
 
     h = 8
     w = 6
-    a = tf.Variable(tf.zeros([h,w]))
+    a = torch.as_tensor(torch.zeros([h,w]))
     bounds = [[0, 8], [0, 6], [0, 0]]
 
     r = [-2.5]
@@ -357,7 +353,7 @@ def test_wrap_around():
     r, c, new_bounds = apply_wrap_around(h, w, r, c, 0., 1., 0., [2.,0.], wrap_around=bounds)
     a = transform_and_add_counts(a, r, c, d, 0., 1., 4, 0., [2.,0.])
 
-#      print(a.numpy())
+#      print(a.numpy(force=True))
     # [[ 0.  0.  0.  0.  0.  0.]
     #  [ 0.  0.  0.  0.  0.  0.]
     #  [ 0.  0.  0.  0.  0.  0.]
@@ -368,14 +364,14 @@ def test_wrap_around():
     #  [ 0.  0.  0.  0.  0.  5.]]
 
     # check energy conserved
-    assert(np.sum(a.numpy().flatten()) == np.sum(d))
+    assert(np.sum(a.numpy(force=True).flatten()) == np.sum(d))
 
     # check correct values
-    assert(a.numpy()[5,5] ==  5)
-    assert(a.numpy()[6,5] == 10)
-    assert(a.numpy()[7,5] ==  5)
+    assert(a.numpy(force=True)[5,5] ==  5)
+    assert(a.numpy(force=True)[6,5] == 10)
+    assert(a.numpy(force=True)[7,5] ==  5)
 
-    a = tf.Variable(tf.zeros([h,w]))
+    a = torch.as_tensor(torch.zeros([h,w]))
     r = [8.5]
     c = [6.5]
     d = [20.]
@@ -383,7 +379,7 @@ def test_wrap_around():
     r, c, new_bounds = apply_wrap_around(h, w, r, c, 0., 1., 0., [2.,0.], wrap_around=bounds)
     a = transform_and_add_counts(a, r, c, d, 0., 1., 4, 0., [2.,0.])
 
-#      print(a.numpy())
+#      print(a.numpy(force=True))
     # [[ 5.  0.  0.  0.  0.  0.]
     #  [10.  0.  0.  0.  0.  0.]
     #  [ 5.  0.  0.  0.  0.  0.]
@@ -394,12 +390,12 @@ def test_wrap_around():
     #  [ 0.  0.  0.  0.  0.  0.]]
 
     # check energy conserved
-    assert(np.sum(a.numpy().flatten()) == np.sum(d))
+    assert(np.sum(a.numpy(force=True).flatten()) == np.sum(d))
 
     # check correct values
-    assert(a.numpy()[0,0] ==  5)
-    assert(a.numpy()[1,0] == 10)
-    assert(a.numpy()[2,0] ==  5)
+    assert(a.numpy(force=True)[0,0] ==  5)
+    assert(a.numpy(force=True)[1,0] == 10)
+    assert(a.numpy(force=True)[2,0] ==  5)
 
 
 def test_add_patch():
@@ -412,10 +408,10 @@ def test_add_patch():
 
     output = add_patch(image, [10,20], [5, 30], [10, 20], patch, mode='nofft')
 
-    np.testing.assert_equal(tf.reduce_sum(output).numpy(), 30)
+    np.testing.assert_allclose(output.sum().item(), 30, rtol=1e-14)
     np.testing.assert_array_equal(output, expected)
 
     output2 = add_patch(image, [10,20], [5, 30], [10, 20], patch, mode='fft')
 
-    np.testing.assert_almost_equal(tf.reduce_sum(output2).numpy(), 30, decimal=3)
+    np.testing.assert_almost_equal(torch.sum(output2).numpy(force=True), 30, decimal=3)
     np.testing.assert_allclose(output2, expected, rtol=1e-4, atol=1e-3)

@@ -1,6 +1,7 @@
 """Tests for `satsim.image.augment,model` package."""
 
-import tensorflow as tf
+import torch
+from satsim.util.system import tensor
 import numpy as np
 import pytest
 
@@ -33,13 +34,13 @@ def test_resize():
 
     out = resize(image, None, 256, 128)
 
-    np.testing.assert_array_equal(out.numpy().shape, [256, 128])
-    np.testing.assert_array_equal(tf.reduce_sum(out), tf.reduce_sum(image))
+    np.testing.assert_array_equal(out.numpy(force=True).shape, [256, 128])
+    np.testing.assert_array_equal(torch.sum(out), np.sum(image))
 
     out = resize(image, None, 128, 64, 4)
 
-    np.testing.assert_array_equal(out.numpy().shape, [512, 256])
-    np.testing.assert_array_equal(tf.reduce_sum(out), tf.reduce_sum(image))
+    np.testing.assert_array_equal(out.numpy(force=True).shape, [512, 256])
+    np.testing.assert_array_equal(torch.sum(out), np.sum(image))
 
 
 def test_rotate():
@@ -65,9 +66,9 @@ def test_pow():
     image[200,200] = 10.0
 
     expected = image ** 3
-    np.testing.assert_array_equal(pow(image, None, 3.0, normalize=False, dtype=tf.float64), expected)
+    np.testing.assert_array_equal(pow(image, None, 3.0, normalize=False, dtype=torch.float64), expected)
 
-    np.testing.assert_array_equal(pow(image, None, 3.0, normalize=True, dtype=tf.float64), image)
+    np.testing.assert_array_equal(pow(image, None, 3.0, normalize=True, dtype=torch.float64), image)
 
 
 def test_null():
@@ -85,7 +86,7 @@ def test_flip():
 
 def test_crop_and_resize():
 
-    image = tf.cast(np.random.uniform(size=(512,512)), tf.float32)
+    image = tensor(np.random.uniform(size=(512,512)), torch.float32)
 
     image2 = crop_and_resize(image, 0, 0.0, 0.0, 1.0, 1.0)
     np.testing.assert_array_equal(image, image2)
@@ -110,19 +111,19 @@ def test_scatter_shift():
 
     t_image = scatter_shift_polar(image, None, m, a, w, True, mode='shift')
 
-    assert(t_image.numpy()[201,200] == 1)
+    assert(t_image.numpy(force=True)[201,200] == 1)
 
     t_image = scatter_shift_polar(image, None, m, a, w, True, mode='shift', interpolation='bilinear')
 
-    assert(t_image.numpy()[201,200] == 1)
+    assert(t_image.numpy(force=True)[201,200] == 1)
 
     t_image = scatter_shift_polar(image, None, m, a, w, True, mode='roll')
 
-    assert(t_image.numpy()[201,200] == 1)
+    assert(t_image.numpy(force=True)[201,200] == 1)
 
     t_image = scatter_shift_polar(image, None, m, a, w, True, mode='fft')
 
-    np.testing.assert_almost_equal(t_image.numpy()[201,200], 0.99999934, decimal=4)
+    np.testing.assert_almost_equal(t_image.numpy(force=True)[201,200], 0.99999934, decimal=4)
 
     m = np.array([1.0])
     a = np.array([90.0])
@@ -130,7 +131,7 @@ def test_scatter_shift():
 
     t_image = scatter_shift_polar(image, None, m, a, w, True, mode='shift')
 
-    assert(t_image.numpy()[200,201] == 1)
+    assert(t_image.numpy(force=True)[200,201] == 1)
 
     m = np.array([1.0, 2.0])
     a = np.array([90.0, 90.0])
@@ -138,8 +139,8 @@ def test_scatter_shift():
 
     t_image = scatter_shift_polar(image, None, m, a, w, True, mode='shift')
 
-    assert(t_image.numpy()[200,201] == 0.5)
-    assert(t_image.numpy()[200,202] == 0.5)
+    assert(t_image.numpy(force=True)[200,201] == 0.5)
+    assert(t_image.numpy(force=True)[200,202] == 0.5)
 
     image = np.zeros((512,512))
     image[200,200] = 1.0
@@ -150,11 +151,11 @@ def test_scatter_shift():
 
     t_image = scatter_shift_random(image, None, 0.0, 1.0e-6, 5, mode='shift')
 
-    assert(tf.reduce_sum(t_image) == tf.reduce_sum(tf.cast(image, tf.float32)))
+    assert(torch.sum(t_image) == torch.sum(tensor(image, torch.float32)))
 
     t_image = scatter_shift_random(image, None, 0.0, 1.0e-6, 0, mode='shift')
 
-    np.testing.assert_array_equal(t_image.numpy(), image)
+    np.testing.assert_array_equal(t_image.numpy(force=True), image)
 
 
 def test_sin2d():

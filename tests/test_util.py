@@ -1,8 +1,7 @@
 """Tests for `satsim.geometry.draw` package."""
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="tensorflow")
 
 import time
+import pytest
 
 import numpy as np
 
@@ -47,9 +46,11 @@ def test_thread():
     for j in range(10):
         q.task(f, {'i': j})
 
-    q.task(e, {'i': j + 1})
-
-    q.waitUntilEmpty()
+    q.task(e, {'i': j + 1}, tag='failed')
+    q.stop()
+    with pytest.raises(RuntimeError, match='output task failed'):
+        q.waitUntilEmpty()
+    assert not q.has_tag('failed')
 
     for j in range(10):
         assert j in a
@@ -236,22 +237,3 @@ def test_profiler_from_sim_deprecation():
     sim = {'profile_objects': True, 'enable_profiler': False}
     profiler = Profiler.from_sim(sim, logger=logger, prefix='Disabled')
     assert profiler.enabled is False
-
-# cannot run these more than once
-# def test_configure_eager():
-
-#     configure_eager(True)
-
-#     assert tf.compat.v1.executing_eagerly()
-
-#     physical_devices = tf.config.experimental.list_physical_devices('GPU')
-
-#     for gpu in physical_devices:
-#         assert tf.config.experimental.get_memory_growth(gpu)
-
-
-# def test_configure_single_gpu():
-
-#     gpu = configure_single_gpu(0, 100)
-
-#     assert len(gpu) == 1

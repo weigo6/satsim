@@ -1354,13 +1354,6 @@ def _runtime_cloud_ssp(star_translation):
 
 def _run_runtime_cloud_frames(ssp):
     from satsim.satsim import image_generator
-    from satsim.util import configure_eager
-
-    try:
-        configure_eager()
-    except RuntimeError as exc:
-        if 'Physical devices cannot be modified after being initialized' not in str(exc):
-            raise
     return list(image_generator(ssp, output_dir='./.images', with_meta=True, num_sets=1))
 
 
@@ -1392,8 +1385,8 @@ def _assert_cloud_background_invariant(ground_truth):
 def test_runtime_static_cloud_crop_is_stable_across_frames():
     frames = _run_runtime_cloud_frames(_runtime_cloud_ssp([0.0, 0.0]))
 
-    first_bg = frames[0][6].numpy()
-    second_bg = frames[1][6].numpy()
+    first_bg = frames[0][6].numpy(force=True)
+    second_bg = frames[1][6].numpy(force=True)
 
     np.testing.assert_allclose(first_bg, second_bg)
     assert frames[0][2]['clouds']['motion']['pad_px'] == [0, 0]
@@ -1404,8 +1397,8 @@ def test_runtime_static_cloud_crop_is_stable_across_frames():
 def test_runtime_moving_cloud_crop_changes_background_and_ground_truth():
     frames = _run_runtime_cloud_frames(_runtime_cloud_ssp([2.0, 0.0]))
 
-    first_bg = frames[0][6].numpy()
-    second_bg = frames[1][6].numpy()
+    first_bg = frames[0][6].numpy(force=True)
+    second_bg = frames[1][6].numpy(force=True)
     first_motion = frames[0][2]['clouds']['motion']
     second_motion = frames[1][2]['clouds']['motion']
 
@@ -1629,8 +1622,8 @@ def test_cloud_attenuates_static_target_before_psf_convolution():
     frames_cloudy, frames_clear = _cloudy_and_clear_frames(
         _pre_psf_target_ssp([0.0, 0.0]))
 
-    targ_cloudy = frames_cloudy[0][5].numpy()
-    targ_clear = frames_clear[0][5].numpy()
+    targ_cloudy = frames_cloudy[0][5].numpy(force=True)
+    targ_clear = frames_clear[0][5].numpy(force=True)
     annotated = frames_cloudy[0][3][0]['cloud_transmission']
     transmission = np.asarray(
         frames_cloudy[0][11]['cloud_transmission'], dtype=np.float64)
@@ -1660,8 +1653,8 @@ def test_cloud_attenuates_moving_target_per_path_sample():
     rcc = np.asarray(ob['rcc'], dtype=np.float64)
     assert np.max(rcc) - np.min(rcc) > 4.0
 
-    targ_cloudy = frames_cloudy[0][5].numpy()
-    targ_clear = frames_clear[0][5].numpy()
+    targ_cloudy = frames_cloudy[0][5].numpy(force=True)
+    targ_clear = frames_clear[0][5].numpy(force=True)
     ratio = float(np.sum(targ_cloudy) / np.sum(targ_clear))
     np.testing.assert_allclose(ratio, ob['cloud_transmission'], rtol=1e-3)
 
@@ -1787,8 +1780,8 @@ def test_cloud_attenuates_star_at_mid_exposure_position(tmp_path, bounded):
 
     frames_cloudy, frames_clear = _cloudy_and_clear_frames(ssp)
 
-    star_cloudy = frames_cloudy[0][4].numpy()
-    star_clear = frames_clear[0][4].numpy()
+    star_cloudy = frames_cloudy[0][4].numpy(force=True)
+    star_clear = frames_clear[0][4].numpy(force=True)
     assert np.sum(star_clear) > 0.0
 
     star_os_pix = frames_cloudy[0][12]
@@ -1825,8 +1818,8 @@ def test_cloud_attenuates_star_at_mid_exposure_position(tmp_path, bounded):
 
     # the tracked target sits at frame center: its whole-PSF ratio must
     # equal the annotated (applied) transmission
-    targ_cloudy = frames_cloudy[0][5].numpy()
-    targ_clear = frames_clear[0][5].numpy()
+    targ_cloudy = frames_cloudy[0][5].numpy(force=True)
+    targ_clear = frames_clear[0][5].numpy(force=True)
     targ_ratio = float(np.sum(targ_cloudy) / np.sum(targ_clear))
     np.testing.assert_allclose(
         targ_ratio, frames_cloudy[0][3][0]['cloud_transmission'], rtol=2e-4)
