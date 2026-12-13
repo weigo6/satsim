@@ -70,3 +70,16 @@ def test_simultaneous_samples_keep_separate_directories(tmp_path):
     with ThreadPoolExecutor(max_workers=3) as pool:
         paths = list(pool.map(lambda _: _create_sample_directory(tmp_path, tick), range(3)))
     assert len(set(paths)) == len(list(tmp_path.iterdir())) == 3
+
+
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_star_annotation_switch_preserves_segmentation(enabled):
+    config = load_json("tests/config_static.json")
+    config["fpa"].update(height=64, width=96, num_frames=1)
+    config["sim"].update(padding=10, temporal_osf=2, save_segmentation=True,
+                         star_annotation_threshold=14)
+    if enabled is not None:
+        config["sim"]["save_star_annotations"] = enabled
+    frame = next(image_generator(config, with_meta=True, device="cpu", num_sets=1))
+    assert (frame[12] is not None) == (enabled is not False)
+    assert frame[13]["star_segmentation"].shape == (64, 96)

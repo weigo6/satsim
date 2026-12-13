@@ -1,8 +1,18 @@
-# SatSim for PyTorch
+# SatSim for PyTorch — DRO integration
 
 [中文项目说明](README.zh-CN.md) · [Windows GPU 快速开始与实测结果](WINDOWS_PYTORCH.md)
 
 This port migrates the optical rendering pipeline of [SatSim 0.27.2](https://github.com/ssc-ai/satsim/tree/6e15f7a8bf067a963b5101cf0c52e55116d2dda3) from TensorFlow to PyTorch for CPU and NVIDIA CUDA. Install this checkout in a dedicated virtual environment.
+
+## Using the `dro-pytorch` branch with DRO
+
+This branch builds on `pytorch` and exposes `satsim.DRO_API = 1` for the DRO Unity adapter. This repository contains the Python engine. The camera panel, sequence scheduler and `exposure.py` launcher live in the separate DRO project.
+
+1. Follow the [installation guide](docs/installation.md) and install this checkout in the Python environment you will select in DRO. With an editable install, keep this checkout on `dro-pytorch` while using DRO.
+2. In the SatSim camera panel, select that environment and the SSTRC7 catalog, then validate and apply the CPU or CUDA settings. The [DRO setup and output guide](docs/dro_pytorch.md) covers sequence settings, grouped images and recovery.
+3. To omit individual star labels from JSON while keeping star masks, set `sim.save_star_annotations` to `false`, enable `sim.save_segmentation` and keep a numeric `sim.star_annotation_threshold`. Omitting the new switch preserves the original threshold-based behavior.
+
+Run `python -m pytest -q tests/test_torch_backend.py` to check the engine. The optional [DRO integration script](benchmarks/dro_integration.py) also requires the local Unity project, historical camera snapshots and a CUDA device for its GPU runs. Check the paths and sequence IDs in the script before running it.
 
 Upstream release notice
 

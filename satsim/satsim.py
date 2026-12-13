@@ -705,6 +705,9 @@ def _image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug
 
     if 'star_annotation_threshold' not in ssp['sim']:
         ssp['sim']['star_annotation_threshold'] = False
+    # The threshold also controls segmentation, independent of JSON output.
+    save_star_annotations = (ssp['sim'].get('save_star_annotations', True)
+                             and ssp['sim']['star_annotation_threshold'] is not False)
 
     if 'save_segmentation' not in ssp['sim']:
         ssp['sim']['save_segmentation'] = False
@@ -1814,7 +1817,7 @@ def _image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug
                         ob['snr_aperture'] = float(snr_aperture * snr_scale) if snr_aperture is not None else None
 
                 star_segmentation = segmentation.get('star_segmentation')
-                if star_segmentation is not None and seg_id_stars is not None:
+                if save_star_annotations and star_segmentation is not None and seg_id_stars is not None:
                     snr_by_star_id = {}
                     for sid in np.unique(star_segmentation):
                         if sid <= 0:
@@ -1825,7 +1828,7 @@ def _image_generator(ssp, output_dir='.', output_debug=False, dir_debug='./Debug
                     seg_ids = np.asarray(seg_id_stars, dtype=int)
                     snr_aperture_stars = [snr_by_star_id.get(int(sid)) if sid > 0 else None for sid in seg_ids]
 
-            if ssp['sim']['star_annotation_threshold'] is not False:
+            if save_star_annotations:
                 pes_stars_os = pe_stars_os / t_exposure
                 if variable_stars is None:
                     variable_stars = np.full(host(m_stars_os).shape, False, dtype=object)
